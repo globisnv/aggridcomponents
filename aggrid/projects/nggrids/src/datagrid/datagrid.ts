@@ -986,6 +986,24 @@ export class DataGrid extends NGGridDirective {
 		this.setupHeaderIconStyleClass();
 	}
 
+	private syncRowSelectionMode(isMultiSelect: boolean) {
+		if (!this.agGridOptions || !this.agGridOptions.rowSelection) {
+			return;
+		}
+		const mode = isMultiSelect ? 'multiRow' : 'singleRow';
+		if (this.agGridOptions.rowSelection['mode'] === mode) {
+			return;
+		}
+		this.agGridOptions.rowSelection['mode'] = mode;
+		const agGrid = this.agGrid();
+		if (agGrid && agGrid.api) {
+			agGrid.api.setGridOption('rowSelection', this.agGridOptions.rowSelection);
+		}
+		if (this.groupCheckbox()) {
+			this.updateGridOptionsForGroupCheckbox(isMultiSelect);
+		}
+	}
+
 	private updateGridOptionsForGroupCheckbox(isMultiselect: boolean) {
 		const agGrid = this.agGrid();
 		if (agGrid) {
@@ -1279,6 +1297,7 @@ export class DataGrid extends NGGridDirective {
 						}
 
 						this.myFoundsetId = change.currentValue.foundsetId;
+						this.syncRowSelectionMode(myFoundset.multiSelect === true);
 						const isChangedToEmpty = change.currentValue && change.previousValue && change.currentValue.serverSize === 0 && change.previousValue.serverSize > 0;
 						if (myFoundset.viewPort.size > 0 || isChangedToEmpty) {
 							// browser refresh
@@ -2540,6 +2559,12 @@ export class DataGrid extends NGGridDirective {
 						selectedNodes.push(node);
 					}
 				});
+			}
+
+			if (this.agGridOptions.rowSelection['mode'] === 'singleRow' && selectedNodes.length > 1) {
+				const keptNode = selectedNodes.find((node) => oldSelectedNodes.indexOf(node) !== -1) || selectedNodes[0];
+				selectedNodes.length = 0;
+				selectedNodes.push(keptNode);
 			}
 		}
 
@@ -4586,11 +4611,7 @@ export class DataGrid extends NGGridDirective {
 		}
 
 		if (changeEvent.multiSelectChanged) {
-			this.agGridOptions.rowSelection['mode'] = changeEvent.multiSelectChanged.newValue ? 'multiRow' : 'singleRow';
-			this.agGrid().api.setGridOption('rowSelection', this.agGridOptions.rowSelection);
-			if (this.groupCheckbox()) {
-				this.updateGridOptionsForGroupCheckbox(changeEvent.multiSelectChanged.newValue);
-			}
+			this.syncRowSelectionMode(changeEvent.multiSelectChanged.newValue === true);
 		}
 
 		if (!this.isRootFoundsetLoaded) {
