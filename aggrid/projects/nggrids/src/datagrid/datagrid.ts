@@ -315,6 +315,9 @@ export class DataGrid extends NGGridDirective {
 
 	isSingleClickEdit = false;
 
+	/** True when the form sets its own rowSelection in the gridOptions property */
+	isRowSelectionSetByGridOptions = false;
+
 	footerTextChangeListeners: any[] = [];
 	headerTextChangeListeners: any[] = [];
 
@@ -933,6 +936,7 @@ export class DataGrid extends NGGridDirective {
 					this.agGridOptions[property] = userGridOptions[property];
 				}
 			}
+			this.isRowSelectionSetByGridOptions = Object.prototype.hasOwnProperty.call(userGridOptions, 'rowSelection');
 
 			// Honor user-provided gridOptions.sideBar override so that subsequent
 			// setGridOption('sideBar', this.sideBar) calls (e.g. on `enabled` change
@@ -4590,10 +4594,12 @@ export class DataGrid extends NGGridDirective {
 	 * it got the real (multiselect) foundset, and selecting several records made the selection flip endlessly.
 	 * The mode is synced here, when the foundset selection is applied to loaded rows, and not on the foundset change
 	 * itself: changing it while the new foundset was still loading left related tab grids empty.
+	 * A grid whose form sets its own rowSelection in the gridOptions property keeps it: that can be a multi row
+	 * selection on a non multiselect foundset, or the old string value ('multiple') that has no mode to set.
 	 */
 	syncRowSelectionModeWithFoundset() {
 		const myFoundset = this.myFoundset();
-		if (!myFoundset || !this.agGridOptions || !this.agGridOptions.rowSelection) {
+		if (!myFoundset || !this.agGridOptions || !this.agGridOptions.rowSelection || this.isRowSelectionSetByGridOptions) {
 			return;
 		}
 		const isMultiSelect = myFoundset.multiSelect === true;
