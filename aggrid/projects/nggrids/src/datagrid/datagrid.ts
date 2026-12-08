@@ -315,6 +315,9 @@ export class DataGrid extends NGGridDirective {
 
 	isSingleClickEdit = false;
 
+	/** True when the form sets its own rowSelection in the gridOptions property */
+	isRowSelectionSetByGridOptions = false;
+
 	footerTextChangeListeners: any[] = [];
 	headerTextChangeListeners: any[] = [];
 
@@ -933,6 +936,7 @@ export class DataGrid extends NGGridDirective {
 					this.agGridOptions[property] = userGridOptions[property];
 				}
 			}
+			this.isRowSelectionSetByGridOptions = Object.prototype.hasOwnProperty.call(userGridOptions, 'rowSelection');
 
 			// Honor user-provided gridOptions.sideBar override so that subsequent
 			// setGridOption('sideBar', this.sideBar) calls (e.g. on `enabled` change
@@ -984,24 +988,6 @@ export class DataGrid extends NGGridDirective {
 	ngAfterViewInit() {
 		super.ngAfterViewInit();
 		this.setupHeaderIconStyleClass();
-	}
-
-	private syncRowSelectionMode(isMultiSelect: boolean) {
-		if (!this.agGridOptions || !this.agGridOptions.rowSelection) {
-			return;
-		}
-		const mode = isMultiSelect ? 'multiRow' : 'singleRow';
-		if (this.agGridOptions.rowSelection['mode'] === mode) {
-			return;
-		}
-		this.agGridOptions.rowSelection['mode'] = mode;
-		const agGrid = this.agGrid();
-		if (agGrid && agGrid.api) {
-			agGrid.api.setGridOption('rowSelection', this.agGridOptions.rowSelection);
-		}
-		if (this.groupCheckbox()) {
-			this.updateGridOptionsForGroupCheckbox(isMultiSelect);
-		}
 	}
 
 	private updateGridOptionsForGroupCheckbox(isMultiselect: boolean) {
@@ -1297,7 +1283,6 @@ export class DataGrid extends NGGridDirective {
 						}
 
 						this.myFoundsetId = change.currentValue.foundsetId;
-						this.syncRowSelectionMode(myFoundset.multiSelect === true);
 						const isChangedToEmpty = change.currentValue && change.previousValue && change.currentValue.serverSize === 0 && change.previousValue.serverSize > 0;
 						if (myFoundset.viewPort.size > 0 || isChangedToEmpty) {
 							// browser refresh
@@ -2468,6 +2453,8 @@ export class DataGrid extends NGGridDirective {
 		// FIXME can't select the record when is not in viewPort. Need to synchornize with viewPort record selection
 		this.log.debug(' - 2.1 Request selection changes');
 
+		this.syncRowSelectionModeWithFoundset();
+
 		let isSelectedRowIndexesChanged = false;
 		// old selection
 		let oldSelectedNodes = this.agGrid().api.getSelectedNodes();
@@ -2559,12 +2546,6 @@ export class DataGrid extends NGGridDirective {
 						selectedNodes.push(node);
 					}
 				});
-			}
-
-			if (this.agGridOptions.rowSelection['mode'] === 'singleRow' && selectedNodes.length > 1) {
-				const keptNode = selectedNodes.find((node) => oldSelectedNodes.indexOf(node) !== -1) || selectedNodes[0];
-				selectedNodes.length = 0;
-				selectedNodes.push(keptNode);
 			}
 		}
 
@@ -4595,6 +4576,38 @@ export class DataGrid extends NGGridDirective {
 		}
 	}
 
+	/**
+	 * Set the row selection mode of the grid to single or multiple row selection.
+	 */
+	setRowSelectionMode(isMultiSelect: boolean) {
+		this.agGridOptions.rowSelection['mode'] = isMultiSelect ? 'multiRow' : 'singleRow';
+		this.agGrid().api.setGridOption('rowSelection', this.agGridOptions.rowSelection);
+		if (this.groupCheckbox()) {
+			this.updateGridOptionsForGroupCheckbox(isMultiSelect);
+		}
+	}
+
+	/**
+	 * [VCK-470] The row selection mode follows the foundset multiSelect when the grid is created and when the
+	 * multiSelect of its foundset changes, but not when the grid gets another foundset. A related tab that is shown
+	 * before its parent has a record starts with a non multiselect foundset, so it kept single row selection after
+	 * it got the real (multiselect) foundset, and selecting several records made the selection flip endlessly.
+	 * The mode is synced here, when the foundset selection is applied to loaded rows, and not on the foundset change
+	 * itself: changing it while the new foundset was still loading left related tab grids empty.
+	 * A grid whose form sets its own rowSelection in the gridOptions property keeps it: that can be a multi row
+	 * selection on a non multiselect foundset, or the old string value ('multiple') that has no mode to set.
+	 */
+	syncRowSelectionModeWithFoundset() {
+		const myFoundset = this.myFoundset();
+		if (!myFoundset || !this.agGridOptions || !this.agGridOptions.rowSelection || this.isRowSelectionSetByGridOptions) {
+			return;
+		}
+		const isMultiSelect = myFoundset.multiSelect === true;
+		if (this.agGridOptions.rowSelection['mode'] !== (isMultiSelect ? 'multiRow' : 'singleRow')) {
+			this.setRowSelectionMode(isMultiSelect);
+		}
+	}
+
 	/** Listener for the root foundset */
 	changeListener(changeEvent: FoundsetChangeEvent) {
 		if (changeEvent.requestInfos && (changeEvent.requestInfos.includes(this.getRequestInfoWithId('getDataFromFoundset')) || changeEvent.requestInfos.includes(this.getRequestInfoWithId('filterMyFoundset')))) {
@@ -4611,7 +4624,7 @@ export class DataGrid extends NGGridDirective {
 		}
 
 		if (changeEvent.multiSelectChanged) {
-			this.syncRowSelectionMode(changeEvent.multiSelectChanged.newValue === true);
+			this.setRowSelectionMode(changeEvent.multiSelectChanged.newValue);
 		}
 
 		if (!this.isRootFoundsetLoaded) {
