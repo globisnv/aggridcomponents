@@ -13,7 +13,7 @@ import { DomSanitizer } from '@angular/platform-browser';
 
 import { CustomTooltip } from '../datagrid/commons/tooltip';
 // @ts-ignore
-import { isEqualWith } from 'lodash-es';
+import { get, isEqualWith } from 'lodash-es';
 import { SelectEditor } from '../editors/selecteditor';
 import { TypeaheadEditor } from '../editors/typeaheadeditor';
 import { ValuelistFilter } from '../filters/valuelistfilter';
@@ -37,7 +37,7 @@ const COLUMN_PROPERTIES_DEFAULTS: Record<string, {colDefProperty: string, defaul
     headerTitle: { colDefProperty: 'headerName', default: null },
     headerTooltip: { colDefProperty: 'headerTooltip', default: null },
     headerStyleClass: { colDefProperty: 'headerClass', default: null },
-    tooltip: { colDefProperty: 'tooltipField', default: null },
+    tooltip: { colDefProperty: 'tooltip', default: null },
     styleClass: { colDefProperty: 'cellClass', default: null },
     enableRowGroup: { colDefProperty: 'enableRowGroup', default: true },
     rowGroupIndex: { colDefProperty: 'rowGroupIndex', default: -1 },
@@ -306,7 +306,6 @@ export class PowerGrid extends NGGridDirective {
             context: {
                 componentParent: this
             },
-            debug: false,
             rowGroupPanelShow: 'always', // TODO expose property
             suppressColumnVirtualisation: hasHeaderIconStyleClassColumn,
 
@@ -1048,7 +1047,7 @@ export class PowerGrid extends NGGridDirective {
                     headerName: column['headerTitle'] ? column['headerTitle'] : '',
                     headerTooltip: column['headerTooltip'] ? column['headerTooltip'] : null,
                     field: dataproviderToLowerCase(column),
-                    tooltipField: column['tooltip'] ? column['tooltip'] : null
+                    tooltip: column['tooltip'] ? (params: any) => get(params.data, column['tooltip']) : undefined
                 };
 
                 // set id if defined
