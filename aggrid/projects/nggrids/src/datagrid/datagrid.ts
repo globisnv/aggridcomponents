@@ -1283,6 +1283,8 @@ export class DataGrid extends NGGridDirective {
 						}
 
 						this.myFoundsetId = change.currentValue.foundsetId;
+						// [VCK-471] another foundset: a select all on the previous one no longer applies
+						this.lazyLoadingSelectAll = false;
 						const isChangedToEmpty = change.currentValue && change.previousValue && change.currentValue.serverSize === 0 && change.previousValue.serverSize > 0;
 						if (myFoundset.viewPort.size > 0 || isChangedToEmpty) {
 							// browser refresh
@@ -4615,6 +4617,12 @@ export class DataGrid extends NGGridDirective {
 			return;
 		}
 		this.log.debug(changeEvent);
+
+		// [VCK-471] other records (new query or another foundset): a select all on the previous records no longer applies
+		if (changeEvent.foundsetDefinitionChanged ||
+			(changeEvent.fullValueChanged && changeEvent.fullValueChanged.newValue?.foundsetId !== changeEvent.fullValueChanged.oldValue?.foundsetId)) {
+			this.lazyLoadingSelectAll = false;
+		}
 
 		if (!this.isTableGrouped() && changeEvent.serverFoundsetSizeChanged) {
 			this.agGrid().api.setRowCount(changeEvent.serverFoundsetSizeChanged.newValue);
