@@ -1685,7 +1685,7 @@ export class DataGrid extends NGGridDirective {
 					displayValue = NULL_VALUE; // need to use an object for null, else grouping won't work in ag grid
 				}
 			} else {
-				const dataGrid = params.context.componentParent;
+				const dataGrid: DataGrid = params.context.componentParent;
 				const column = dataGrid.getColumn(params.column.colId);
 				if (column && column.valuelist && displayValue.displayValue === undefined && !(typeof displayValue === 'string' || displayValue instanceof String) && column.format) {
 					displayValue = dataGrid.format(displayValue, column.format, false);
@@ -1714,7 +1714,7 @@ export class DataGrid extends NGGridDirective {
 		}
 		// skip format for pinned rows (footer) and valuelist linked dp, they are always text
 		if (!params.node.rowPinned) {
-			const dataGrid = params.context.componentParent;
+			const dataGrid: DataGrid = params.context.componentParent;
 			const column = dataGrid.getColumn(params.column.colId);
 
 			if (isTimeFormat(column?.format)) {
@@ -2024,7 +2024,7 @@ export class DataGrid extends NGGridDirective {
 		//					expandAll: Expand all groups. Only shown if grouping by at least one column.
 		//					contractAll: Contract all groups. Only shown if grouping by at least one column.
 		//					toolPanel: Show the tool panel.
-		const dataGrid = params.context.componentParent;
+		const dataGrid: DataGrid = params.context.componentParent;
 		let items: any;
 		if (dataGrid.agMainMenuItemsConfig && Object.keys(dataGrid.agMainMenuItemsConfig).length !== 0) {
 			items = [];
@@ -2752,7 +2752,7 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	getCellClass(params: any) {
-		const dataGrid = params.context.componentParent;
+		const dataGrid: DataGrid = params.context.componentParent;
 		const column = dataGrid.getColumn(params.colDef.field);
 
 		let cellClass = ['ag-table-cell'];
@@ -3221,7 +3221,7 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	updateFoundsetRecord(params: any) {
-		const _this = params.context.componentParent;
+		const _this: DataGrid = params.context.componentParent;
 		const rowIndex = params.node.rowIndex;
 		const colId = params.column.colId;
 
@@ -3298,7 +3298,7 @@ export class DataGrid extends NGGridDirective {
 					_this.onColumnDataChangePromise.then((r: any) => {
 						if (r === false) {
 							// if old value was reset, clear invalid state
-							let currentValue = _this.agGrid()!.api.getValue(colId, params.node);
+							let currentValue = _this.agGrid()!.api.getCellValue({ colKey: colId, rowNode: params.node });
 							if (currentValue && currentValue.realValue !== undefined) {
 								currentValue = currentValue.realValue;
 							}
@@ -3310,7 +3310,7 @@ export class DataGrid extends NGGridDirective {
 								_this.invalidCellDataIndex.colKey = colId;
 							}
 							const editCells = _this.agGrid()!.api.getEditingCells();
-							if (_this.isRenderedAndSelectionReady && (!editCells.length || (editCells[0].rowIndex !== rowIndex || editCells[0].column.colId !== colId))) {
+							if (_this.isRenderedAndSelectionReady && (!editCells.length || (editCells[0].rowIndex !== rowIndex || editCells[0].colId !== colId))) {
 								_this.agGrid()!.api.stopEditing();
 								_this.agGrid()!.api.startEditingCell({
 									rowIndex,
@@ -3332,7 +3332,7 @@ export class DataGrid extends NGGridDirective {
 							if (_this.isRenderedAndSelectionReady && editCells.length === 0 && currentEditCells.length !== 0) {
 								_this.agGrid()!.api.startEditingCell({
 									rowIndex: currentEditCells[0].rowIndex,
-									colKey: currentEditCells[0].column.colId
+									colKey: currentEditCells[0].colId
 								});
 							}
 						}
@@ -3634,7 +3634,7 @@ export class DataGrid extends NGGridDirective {
 	 */
 	isColumnEditable(args: any) {
 
-		const _this = args.context.componentParent;
+		const _this: DataGrid = args.context.componentParent;
 		// skip pinned (footer) nodes
 		if (args.node.rowPinned) return false;
 
@@ -4254,7 +4254,7 @@ export class DataGrid extends NGGridDirective {
 
 	getRowClass(params: any) {
 
-		const _this = params.context.componentParent;
+		const _this: DataGrid = params.context.componentParent;
 		// skip if no foundset set or pinned (footer) nodes
 		if (!_this.foundset || params.node.rowPinned) return '';
 
@@ -4317,8 +4317,11 @@ export class DataGrid extends NGGridDirective {
 			styleClassProvider = styleClassProvider.split(' ');
 		}
 		// we have to manually sync the classes because aggrid caches them in rowcomponent -> cssmanager
-		if (_this.agGridElementRef && _this.agGridElementRef.nativeElement) {
-			_this.agGridElementRef.nativeElement.querySelectorAll('[row-index="' + params.rowIndex + '"]').forEach((rowElement: HTMLElement) => {
+		// TODO: this block is currently dead code: agGridElementRef is a viewChild signal (since SVY-20819), so reading .nativeElement on it is undefined.
+		// The old (inert) semantics are preserved on purpose; reviving the sync needs its own case.
+		const legacyElementRef = _this.agGridElementRef as unknown as { nativeElement?: HTMLElement };
+		if (legacyElementRef && legacyElementRef.nativeElement) {
+			legacyElementRef.nativeElement.querySelectorAll('[row-index="' + params.rowIndex + '"]').forEach((rowElement: Element) => {
 				Array.from(rowElement.classList).forEach(cssClass => {
 					if (cssClass.indexOf('ag-') !== 0 && (!styleClassProvider || styleClassProvider.indexOf(cssClass) === -1)) {
 						rowElement.classList.remove(cssClass);
