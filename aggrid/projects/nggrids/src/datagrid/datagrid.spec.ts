@@ -5,7 +5,7 @@ import { ServoyPublicTestingModule, ServoyApiTesting } from '@servoy/public';
 import { DataGrid, DataGridColumn, NULL_VALUE, isNullGroupKey } from './datagrid';
 import { SortChangedEvent } from 'ag-grid-community';
 import { AgGridModule } from 'ag-grid-angular';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 describe('DataGrid - onShow foundset.sort crash & init ordering (SVY-21479)', () => {
     let component: DataGrid;
@@ -849,5 +849,117 @@ describe('DataGrid.fireFilterAppliedWhenDone (MOE-275)', () => {
         component.fireFilterAppliedWhenDone(filterPromise);
         await filterPromise.catch(() => {});
         expect(onFilterApplied).not.toHaveBeenCalled();
+    });
+});
+
+describe('DataGrid - flex columns only grow (GLR-7809)', () => {
+    let component: DataGrid;
+    let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
+    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn> };
+
+    function makeAgColumn(colId: string, colDef: Record<string, any>, flex: number | null, actualWidth = 0): any {
+        return {
+            getColId: () => colId,
+            getColDef: () => colDef,
+            getFlex: () => flex,
+            getActualWidth: () => actualWidth,
+            minWidth: 20
+        };
+    }
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        fixture.componentRef.setInput('columns', [
+            { columnid: 'code' },
+            { columnid: 'name' },
+            { columnid: 'remark', minWidth: 150 },
+            { columnid: 'active' }
+        ] as unknown as DataGridColumn[]);
+
+        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn() };
+    });
+
+    // the grid is ready asynchronously, possibly after the test environment is gone: its onGridReady then cannot create a MouseEvent
+    afterEach(() => {
+        component.createJSEvent = () => ({}) as any;
+    });
+
+    function withApi(callback: () => void) {
+        // mocked only for this call, so the grid's own lifecycle keeps the real api
+        const agGridSpy = vi.spyOn(component, 'agGrid').mockReturnValue({ api } as any);
+        callback();
+        agGridSpy.mockRestore();
+    }
+
+    describe('autoSizeColumns', () => {
+        it('auto-sizes the non-flex columns and the flex columns without a minWidth of their own', () => {
+            const code = makeAgColumn('code', { field: 'code', flex: 1 }, 1);
+            const name = makeAgColumn('name', { field: 'name', flex: 2 }, 2);
+            const remark = makeAgColumn('remark', { field: 'remark', flex: 1 }, 1);
+            const active = makeAgColumn('active', { field: 'active' }, null);
+            api.getAllDisplayedColumns.mockReturnValue([code, name, remark, active]);
+
+            withApi(() => component.autoSizeColumns(false));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([active, code, name], false);
+            expect(component.flexOfColumnsToMeasure).toEqual({ code: 1, name: 2 });
+        });
+
+        it('leaves a flex column alone whose flex was taken away, as by a column state with a width', () => {
+            const code = makeAgColumn('code', { field: 'code', flex: 1 }, null);
+            api.getAllDisplayedColumns.mockReturnValue([code]);
+
+            withApi(() => component.autoSizeColumns(true));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([], true);
+            expect(component.flexOfColumnsToMeasure).toEqual({});
+        });
+    });
+
+    describe('setFlexColumnMinWidths', () => {
+        it('makes the auto-size width of a measured flex column its minWidth and puts its flex back', () => {
+            const codeColDef: Record<string, any> = { field: 'code', flex: 1 };
+            const code = makeAgColumn('code', codeColDef, null, 120);
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+            component.flexOfColumnsToMeasure = { code: 1 };
+
+            withApi(() => component.setFlexColumnMinWidths([code, active]));
+
+            expect(codeColDef.minWidth).toBe(120);
+            expect(code.minWidth).toBe(120);
+            expect(active.minWidth).toBe(20);
+            expect(component.flexColumnMinWidths).toEqual({ code: 120 });
+            expect(component.flexOfColumnsToMeasure).toEqual({});
+            expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'code', flex: 1 }] });
+        });
+
+        it('changes nothing for an auto-size without measured flex columns', () => {
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+
+            withApi(() => component.setFlexColumnMinWidths([active]));
+
+            expect(component.flexColumnMinWidths).toEqual({});
+            expect(api.applyColumnState).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('getColumnDefs', () => {
+        it('keeps the measured minWidth of a flex column, but a minWidth of the column itself wins', () => {
+            component.flexColumnMinWidths = { code: 120, remark: 90 };
+
+            const colDefs = component.getColumnDefs() as any[];
+
+            expect(colDefs.find(def => def.field === 'code').minWidth).toBe(120);
+            expect(colDefs.find(def => def.field === 'remark').minWidth).toBe(150);
+            expect(colDefs.find(def => def.field === 'name').minWidth).toBeUndefined();
+        });
     });
 });
