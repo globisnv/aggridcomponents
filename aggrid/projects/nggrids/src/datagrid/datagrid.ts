@@ -372,6 +372,11 @@ export class DataGrid extends NGGridDirective {
 	// flag to defer auto-sizing when the grid is not visible
 	needsAutoSizeOnShow = false;
 
+	// [GLR-7809] flex of the flex columns being auto-sized for their minWidth, by colId
+	flexOfColumnsToMeasure: Record<string, number> = {};
+	// [GLR-7809] auto-size width of the flex columns without a minWidth of their own, by colId
+	flexColumnMinWidths: Record<string, number> = {};
+
 	// root foundset change listener remover
 	removeChangeListenerFunction: any = null;
 
@@ -874,6 +879,9 @@ export class DataGrid extends NGGridDirective {
 						this.storeColumnsState();
 					}, 500);
 				} else {
+					if (e.source === 'autosizeColumns' && e.finished && e.columns) {
+						this.setFlexColumnMinWidths(e.columns);
+					}
 					this.sizeHeader();
 					this.storeColumnsState(e.source === 'api');
 				}
@@ -1723,13 +1731,53 @@ export class DataGrid extends NGGridDirective {
 
 	autoSizeColumns(skipHeader: boolean) {
 		const noFlexColumns = [];
+		const flexColumns = [];
 		for (const col of this.agGrid()!.api.getAllDisplayedColumns()) {
 			const colDef = col.getColDef();
 			if (colDef['flex'] === undefined) {
 				noFlexColumns.push(col);
+			} else if (col.getFlex() && !this.hasOwnMinWidth(col)) {
+				// [GLR-7809] measured too: setFlexColumnMinWidths makes its auto-size width its minWidth
+				this.flexOfColumnsToMeasure[col.getColId()] = col.getFlex()!;
+				flexColumns.push(col);
 			}
 		}
-		this.agGrid()!.api.autoSizeColumns(noFlexColumns, skipHeader);
+		this.agGrid()!.api.autoSizeColumns(noFlexColumns.concat(flexColumns), skipHeader);
+	}
+
+	/**
+	 * [GLR-7809] A flex column only grows: its auto-size width becomes its minWidth, so a narrow grid scrolls
+	 * instead of squeezing it. Auto-sizing dropped its flex, which is put back here.
+	 *
+	 * @param autoSizedColumns the columns of the finished auto-size
+	 */
+	setFlexColumnMinWidths(autoSizedColumns: Column[]) {
+		const flexState = [];
+		for (const col of autoSizedColumns) {
+			const colId = col.getColId();
+			const flex = this.flexOfColumnsToMeasure[colId];
+			if (flex) {
+				const width = col.getActualWidth();
+				this.flexColumnMinWidths[colId] = width;
+				col.getColDef().minWidth = width;
+				// AG Grid has no API for a column's minWidth: the column keeps its own copy of the colDef value
+				(col as any).minWidth = width;
+				flexState.push({ colId, flex });
+				delete this.flexOfColumnsToMeasure[colId];
+			}
+		}
+		if (flexState.length) {
+			this.agGrid()!.api.applyColumnState({ state: flexState });
+		}
+	}
+
+	/**
+	 * @param col AG Grid column
+	 * @return whether the column has a minWidth set in the designer or by the solution
+	 */
+	hasOwnMinWidth(col: Column): boolean {
+		const column = this.getColumn(col.getColDef().field);
+		return !!column && (!!column.minWidth || column.minWidth === 0);
 	}
 
 	/**`
@@ -1982,6 +2030,8 @@ export class DataGrid extends NGGridDirective {
 			// column sizing
 			if (column.maxWidth) colDef.maxWidth = column.maxWidth;
 			if (column.minWidth || column.minWidth === 0) colDef.minWidth = column.minWidth;
+			// [GLR-7809] a flex column keeps its measured minWidth when the column defs are rebuilt
+			else if (this.flexColumnMinWidths[colDef.colId || field]) colDef.minWidth = this.flexColumnMinWidths[colDef.colId || field];
 			if (column.visible === false) colDef.hide = true;
 
 			// column resizing https://www.ag-grid.com/javascript-grid-resizing/
