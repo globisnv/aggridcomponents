@@ -379,6 +379,8 @@ export class DataGrid extends NGGridDirective {
 	flexColumnMinWidths: Record<string, number> = {};
 	// [GLR-7809] minWidth of those columns before it was measured, for a user resizing one by hand
 	flexColumnDefaultMinWidths: Record<string, number> = {};
+	// [GLR-7809] the gridReady auto-size measured the headers only: the first rows with data finish it, unless a grid state or the user set the widths first
+	autoSizeOnFirstData = false;
 
 	// root foundset change listener remover
 	removeChangeListenerFunction: any = null;
@@ -758,6 +760,7 @@ export class DataGrid extends NGGridDirective {
 								this.needsAutoSizeOnShow = false;
 								const skipHeader = this.agGridOptions.skipHeaderOnAutoSize === true ? true : false;
 								this.autoSizeColumns(skipHeader);
+								this.autoSizeOnFirstData = !this.agGrid()!.api.getRenderedNodes().some(node => node.data);
 								this.sizeHeader();
 							}
 							this.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_SIZE_CHANGED);
@@ -837,6 +840,7 @@ export class DataGrid extends NGGridDirective {
 			onDragStarted: (e: DragStartedEvent) => this.releaseFlexColumnMinWidth(e.target),
 			onColumnResized: (e: ColumnResizedEvent) => {
 				if (e.source === 'uiColumnResized') {
+					this.autoSizeOnFirstData = false;
 					if (this.sizeHeaderAndColumnsToFitTimeout !== null) {
 						clearTimeout(this.sizeHeaderAndColumnsToFitTimeout);
 					}
@@ -1462,6 +1466,7 @@ export class DataGrid extends NGGridDirective {
 							// need to clear it, so the watch can be used, if columnState changes, and we want to apply the same _internalColumnState again
 							this.__internalColumnState.set('_empty');
 							this._internalColumnStateChange.emit(this.__internalColumnState());
+							this.autoSizeOnFirstData = false;
 							if (columnState) {
 								this.restoreColumnsState(this._restoreStates());
 							} else {
@@ -1821,8 +1826,14 @@ export class DataGrid extends NGGridDirective {
 
 			const agColumnsAutoSizingOn = this.getColumnsAutoSizingOn();
 			let useColumnsAutoSizing = this._columnsAutoSizing();
+			let sizingEvent = eventType;
+			if (eventType === GRID_EVENT_TYPES.GRID_ROW_POST_CREATE && this.autoSizeOnFirstData) {
+				// [GLR-7809] finish the gridReady auto-size, once
+				this.autoSizeOnFirstData = false;
+				sizingEvent = GRID_EVENT_TYPES.GRID_READY;
+			}
 			if (this.initialColumnsAutoSizing !== 'NONE' && agColumnsAutoSizingOn) {
-				useColumnsAutoSizing = (agColumnsAutoSizingOn as any)[eventType!] === true ? this.initialColumnsAutoSizing : 'NONE';
+				useColumnsAutoSizing = (agColumnsAutoSizingOn as any)[sizingEvent!] === true ? this.initialColumnsAutoSizing : 'NONE';
 			}
 
 			switch (useColumnsAutoSizing) {
@@ -1837,6 +1848,9 @@ export class DataGrid extends NGGridDirective {
 						if (autoSizeElement && autoSizeElement.clientWidth > 0 && autoSizeElement.clientHeight > 0) {
 							const skipHeader = this.agGridOptions.skipHeaderOnAutoSize === true ? true : false;
 							this.autoSizeColumns(skipHeader);
+							if (eventType === GRID_EVENT_TYPES.GRID_READY) {
+								this.autoSizeOnFirstData = !agGrid!.api.getRenderedNodes().some(node => node.data);
+							}
 						} else {
 							// grid is not visible, defer auto-sizing until it becomes visible
 							this.needsAutoSizeOnShow = true;

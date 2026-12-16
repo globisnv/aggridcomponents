@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NO_ERRORS_SCHEMA, SimpleChange } from '@angular/core';
 import { ServoyPublicTestingModule, ServoyApiTesting } from '@servoy/public';
 import { DataGrid, DataGridColumn, NULL_VALUE, isNullGroupKey } from './datagrid';
 import { SortChangedEvent } from 'ag-grid-community';
@@ -1003,6 +1003,53 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             expect(colDefs.find(def => def.field === 'code').minWidth).toBe(120);
             expect(colDefs.find(def => def.field === 'remark').minWidth).toBe(150);
             expect(colDefs.find(def => def.field === 'name').minWidth).toBeUndefined();
+        });
+    });
+
+    describe('auto-size on the first rows with data', () => {
+        let rowsHaveData: boolean;
+
+        beforeEach(() => {
+            rowsHaveData = false;
+            component.initialColumnsAutoSizing = 'AUTO_SIZE';
+            component.agGridOptions = {} as any;
+            fixture.componentRef.setInput('columnsAutoSizingOn', { gridReady: true, gridRowPostCreate: false });
+            Object.assign(api, { getRenderedNodes: vi.fn(() => rowsHaveData ? [{ data: {} }] : [{ data: undefined }]), setGridOption: vi.fn() });
+            const gridElement = document.createElement('div');
+            Object.defineProperty(gridElement, 'clientWidth', { value: 500 });
+            Object.defineProperty(gridElement, 'clientHeight', { value: 300 });
+            vi.spyOn(component, 'agGridElementRef').mockReturnValue({ nativeElement: gridElement } as any);
+            vi.spyOn(component, 'sizeHeader').mockImplementation(() => {});
+            vi.spyOn(component, 'autoSizeColumns').mockImplementation(() => {});
+        });
+
+        it('finishes a gridReady auto-size that measured loading rows only, once', () => {
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not auto-size again when gridReady already measured rows with data', () => {
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the widths of a grid state applied before the rows had data', () => {
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            component.isGridReady = true;
+            vi.spyOn(component, 'restoreColumnsState').mockImplementation(() => {});
+            vi.spyOn(component, '_internalColumnState').mockReturnValue('{"columnState":[]}');
+            component.svyOnChanges({ _internalColumnState: new SimpleChange(undefined, '{"columnState":[]}', false) });
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
         });
     });
 });
