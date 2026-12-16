@@ -381,6 +381,8 @@ export class DataGrid extends NGGridDirective {
 	flexColumnDefaultMinWidths: Record<string, number> = {};
 	// [GLR-7809] the gridReady auto-size measured the headers only: the first rows with data finish it, unless a grid state or the user set the widths first
 	autoSizeOnFirstData = false;
+	// [GLR-7809] a grid state or the user set the widths first: the first rows with data only measure the minWidth of the flex columns
+	flexMinWidthsOnFirstData = false;
 	// [GLR-7809] canvas context for measuring the text of rows that are loaded but not rendered
 	textMeasureContext: CanvasRenderingContext2D | null = null;
 
@@ -842,7 +844,7 @@ export class DataGrid extends NGGridDirective {
 			onDragStarted: (e: DragStartedEvent) => this.releaseFlexColumnMinWidth(e.target),
 			onColumnResized: (e: ColumnResizedEvent) => {
 				if (e.source === 'uiColumnResized') {
-					this.autoSizeOnFirstData = false;
+					this.keepWidthsOnFirstData();
 					if (this.sizeHeaderAndColumnsToFitTimeout !== null) {
 						clearTimeout(this.sizeHeaderAndColumnsToFitTimeout);
 					}
@@ -1468,7 +1470,7 @@ export class DataGrid extends NGGridDirective {
 							// need to clear it, so the watch can be used, if columnState changes, and we want to apply the same _internalColumnState again
 							this.__internalColumnState.set('_empty');
 							this._internalColumnStateChange.emit(this.__internalColumnState());
-							this.autoSizeOnFirstData = false;
+							this.keepWidthsOnFirstData();
 							if (columnState) {
 								this.restoreColumnsState(this._restoreStates());
 							} else {
@@ -1764,10 +1766,7 @@ export class DataGrid extends NGGridDirective {
 	 * @param autoSizedColumns the columns of the finished auto-size
 	 */
 	finishAutoSize(autoSizedColumns: Column[]) {
-		const loadedRows: IRowNode[] = [];
-		this.agGrid()!.api.forEachNode((node: IRowNode) => {
-			if (node.data && !node.group && loadedRows.length < 200) loadedRows.push(node);
-		});
+		const loadedRows = this.getLoadedRowNodes();
 		const columnState = [];
 		for (const col of autoSizedColumns) {
 			const colId = col.getColId();
@@ -1788,6 +1787,49 @@ export class DataGrid extends NGGridDirective {
 		if (columnState.length) {
 			this.agGrid()!.api.applyColumnState({ state: columnState });
 		}
+	}
+
+	/**
+	 * [GLR-7809] A grid state or the user set the widths before the rows had data: the widths are kept, the first
+	 * rows with data only measure the minWidth of the flex columns (a minWidth is not part of a grid state).
+	 */
+	keepWidthsOnFirstData() {
+		if (this.autoSizeOnFirstData) {
+			this.autoSizeOnFirstData = false;
+			this.flexMinWidthsOnFirstData = true;
+		}
+	}
+
+	/**
+	 * [GLR-7809] Raises the measured minWidth of the flex columns to the longest text of the loaded rows, without
+	 * changing any width.
+	 */
+	measureFlexColumnMinWidths() {
+		const loadedRows = this.getLoadedRowNodes();
+		const flexState = [];
+		for (const col of this.agGrid()!.api.getAllDisplayedColumns()) {
+			const colId = col.getColId();
+			const width = col.getFlex() && this.flexColumnMinWidths[colId] !== undefined ? this.getLoadedRowsWidth(col, loadedRows) : 0;
+			if (width > this.flexColumnMinWidths[colId]) {
+				this.setColumnMinWidth(col, width);
+				this.flexColumnMinWidths[colId] = width;
+				flexState.push({ colId, flex: col.getFlex() });
+			}
+		}
+		if (flexState.length) {
+			this.agGrid()!.api.applyColumnState({ state: flexState });
+		}
+	}
+
+	/**
+	 * @return the loaded rows with data, at most 200
+	 */
+	getLoadedRowNodes(): IRowNode[] {
+		const loadedRows: IRowNode[] = [];
+		this.agGrid()!.api.forEachNode((node: IRowNode) => {
+			if (node.data && !node.group && loadedRows.length < 200) loadedRows.push(node);
+		});
+		return loadedRows;
 	}
 
 	/**
@@ -1866,11 +1908,11 @@ export class DataGrid extends NGGridDirective {
 
 	/**
 	 * @param col AG Grid column
-	 * @return whether the column has a minWidth set in the designer or by the solution
+	 * @return whether the column has a minWidth set in the designer or by the solution; 0 (a custom view column) is none
 	 */
 	hasOwnMinWidth(col: Column): boolean {
 		const column = this.getColumn(col.getColDef().field);
-		return !!column && (!!column.minWidth || column.minWidth === 0);
+		return !!column && !!column.minWidth;
 	}
 
 	/**`
@@ -1884,6 +1926,10 @@ export class DataGrid extends NGGridDirective {
 			const agColumnsAutoSizingOn = this.getColumnsAutoSizingOn();
 			let useColumnsAutoSizing = this._columnsAutoSizing();
 			let sizingEvent = eventType;
+			if (eventType === GRID_EVENT_TYPES.GRID_ROW_POST_CREATE && this.flexMinWidthsOnFirstData) {
+				this.flexMinWidthsOnFirstData = false;
+				this.measureFlexColumnMinWidths();
+			}
 			if (eventType === GRID_EVENT_TYPES.GRID_ROW_POST_CREATE && this.autoSizeOnFirstData) {
 				// [GLR-7809] finish the gridReady auto-size, once
 				this.autoSizeOnFirstData = false;
@@ -2131,9 +2177,9 @@ export class DataGrid extends NGGridDirective {
 
 			// column sizing
 			if (column.maxWidth) colDef.maxWidth = column.maxWidth;
-			if (column.minWidth || column.minWidth === 0) colDef.minWidth = column.minWidth;
 			// [GLR-7809] a flex column keeps its measured minWidth when the column defs are rebuilt
-			else if (this.flexColumnMinWidths[colDef.colId || field]) colDef.minWidth = this.flexColumnMinWidths[colDef.colId || field];
+			if (!column.minWidth && this.flexColumnMinWidths[colDef.colId || field]) colDef.minWidth = this.flexColumnMinWidths[colDef.colId || field];
+			else if (column.minWidth || column.minWidth === 0) colDef.minWidth = column.minWidth;
 			if (column.visible === false) colDef.hide = true;
 
 			// column resizing https://www.ag-grid.com/javascript-grid-resizing/

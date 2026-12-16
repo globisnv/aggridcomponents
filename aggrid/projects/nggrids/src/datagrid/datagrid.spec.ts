@@ -916,6 +916,18 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             expect(component.flexOfColumnsToMeasure).toEqual({ code: 1, name: 2 });
         });
 
+        it('measures a flex column with minWidth 0, as a column added by a custom view', () => {
+            fixture.componentRef.setInput('columns', [{ columnid: 'status', minWidth: 0 }] as unknown as DataGridColumn[]);
+            const status = makeAgColumn('status', { field: 'status', flex: 1, minWidth: 0 }, 1);
+            api.getAllDisplayedColumns.mockReturnValue([status]);
+
+            withApi(() => component.autoSizeColumns(false));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([status], false);
+            component.flexColumnMinWidths = { status: 180 };
+            expect((component.getColumnDefs() as any[])[0].minWidth).toBe(180);
+        });
+
         it('leaves a flex column alone whose flex was taken away, as by a column state with a width', () => {
             const code = makeAgColumn('code', { field: 'code', flex: 1 }, null);
             api.getAllDisplayedColumns.mockReturnValue([code]);
@@ -1057,6 +1069,7 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             rowsHaveData = false;
             component.initialColumnsAutoSizing = 'AUTO_SIZE';
             component.agGridOptions = {} as any;
+            api.getAllDisplayedColumns.mockReturnValue([]);
             fixture.componentRef.setInput('columnsAutoSizingOn', { gridReady: true, gridRowPostCreate: false });
             Object.assign(api, { getRenderedNodes: vi.fn(() => rowsHaveData ? [{ data: {} }] : [{ data: undefined }]), setGridOption: vi.fn() });
             const gridElement = document.createElement('div');
@@ -1094,6 +1107,37 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
 
             expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
+        });
+
+        it('still measures the minWidth of the flex columns when a grid state kept the widths', () => {
+            const measureSpy = vi.spyOn(component, 'measureFlexColumnMinWidths').mockImplementation(() => {});
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            component.keepWidthsOnFirstData();
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(measureSpy).toHaveBeenCalledTimes(1);
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('measureFlexColumnMinWidths', () => {
+        it('raises the measured minWidth of a flex column and leaves the other columns alone', () => {
+            const code = makeAgColumn('code', { field: 'code', flex: 1, minWidth: 80 }, 1, 300);
+            code.minWidth = 80;
+            const name = makeAgColumn('name', { field: 'name', flex: 1, minWidth: 90 }, 1, 300);
+            name.minWidth = 90;
+            const active = makeAgColumn('active', { field: 'active' }, null, 60);
+            component.flexColumnMinWidths = { code: 80, name: 90 };
+            api.getAllDisplayedColumns.mockReturnValue([code, name, active]);
+            vi.spyOn(component, 'getLoadedRowsWidth').mockImplementation((col: any) => ({ code: 140, name: 70, active: 200 } as any)[col.getColId()]);
+
+            withApi(() => component.measureFlexColumnMinWidths());
+
+            expect(code.minWidth).toBe(140);
+            expect(component.flexColumnMinWidths).toEqual({ code: 140, name: 90 });
+            expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'code', flex: 1 }] });
         });
     });
 });
