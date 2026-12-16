@@ -855,7 +855,7 @@ describe('DataGrid.fireFilterAppliedWhenDone (MOE-275)', () => {
 describe('DataGrid - flex columns only grow (GLR-7809)', () => {
     let component: DataGrid;
     let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
-    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn>, getColumn: ReturnType<typeof vi.fn> };
+    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn>, getColumn: ReturnType<typeof vi.fn>, forEachNode: ReturnType<typeof vi.fn> };
 
     function makeAgColumn(colId: string, colDef: Record<string, any>, flex: number | null, actualWidth = 0): any {
         return {
@@ -887,7 +887,7 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             { columnid: 'active' }
         ] as unknown as DataGridColumn[]);
 
-        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn(), getColumn: vi.fn() };
+        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn(), getColumn: vi.fn(), forEachNode: vi.fn() };
     });
 
     // the grid is ready asynchronously, possibly after the test environment is gone: its onGridReady then cannot create a MouseEvent
@@ -927,14 +927,14 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
         });
     });
 
-    describe('setFlexColumnMinWidths', () => {
+    describe('finishAutoSize', () => {
         it('makes the auto-size width of a measured flex column its minWidth and puts its flex back', () => {
             const codeColDef: Record<string, any> = { field: 'code', flex: 1 };
             const code = makeAgColumn('code', codeColDef, null, 120);
             const active = makeAgColumn('active', { field: 'active' }, null, 80);
             component.flexOfColumnsToMeasure = { code: 1 };
 
-            withApi(() => component.setFlexColumnMinWidths([code, active]));
+            withApi(() => component.finishAutoSize([code, active]));
 
             expect(codeColDef.minWidth).toBe(120);
             expect(code.minWidth).toBe(120);
@@ -948,10 +948,54 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
         it('changes nothing for an auto-size without measured flex columns', () => {
             const active = makeAgColumn('active', { field: 'active' }, null, 80);
 
-            withApi(() => component.setFlexColumnMinWidths([active]));
+            withApi(() => component.finishAutoSize([active]));
 
             expect(component.flexColumnMinWidths).toEqual({});
             expect(api.applyColumnState).not.toHaveBeenCalled();
+        });
+
+        it('widens a column for the longest text of the loaded rows that are not rendered', () => {
+            const codeColDef: Record<string, any> = { field: 'code', flex: 1 };
+            const code = makeAgColumn('code', codeColDef, null, 120);
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+            const name = makeAgColumn('name', { field: 'name' }, null, 100);
+            component.flexOfColumnsToMeasure = { code: 1 };
+            const loadedRows = [{ data: { code: 'C1' } }, { data: undefined }, { data: {}, group: true }];
+            api.forEachNode.mockImplementation((callback: (node: any) => void) => loadedRows.forEach(callback));
+            const widthSpy = vi.spyOn(component, 'getLoadedRowsWidth').mockImplementation((col: any) => ({ code: 150, active: 60, name: 0 } as any)[col.getColId()]);
+
+            withApi(() => component.finishAutoSize([code, active, name]));
+
+            expect(widthSpy).toHaveBeenCalledWith(code, [loadedRows[0]]);
+            expect(code.minWidth).toBe(150);
+            expect(component.flexColumnMinWidths).toEqual({ code: 150 });
+            expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'code', flex: 1 }] });
+        });
+
+        it('gives a non-flex column the width of its longest loaded text', () => {
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+            api.forEachNode.mockImplementation((callback: (node: any) => void) => callback({ data: {} }));
+            vi.spyOn(component, 'getLoadedRowsWidth').mockReturnValue(130);
+
+            withApi(() => component.finishAutoSize([active]));
+
+            expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'active', width: 130 }] });
+        });
+    });
+
+    describe('getLoadedRowsWidth', () => {
+        it('does not measure a checkbox column', () => {
+            fixture.componentRef.setInput('columns', [{ columnid: 'active', editType: 'CHECKBOX' }] as unknown as DataGridColumn[]);
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+
+            withApi(() => expect(component.getLoadedRowsWidth(active, [{ data: {} } as any])).toBe(0));
+        });
+
+        it('does not measure without a rendered cell of the column', () => {
+            const code = makeAgColumn('code', { field: 'code' }, null, 80);
+            vi.spyOn(component, 'agGridElementRef').mockReturnValue({ nativeElement: document.createElement('div') } as any);
+
+            withApi(() => expect(component.getLoadedRowsWidth(code, [{ data: {} } as any])).toBe(0));
         });
     });
 

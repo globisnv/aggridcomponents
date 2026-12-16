@@ -381,6 +381,8 @@ export class DataGrid extends NGGridDirective {
 	flexColumnDefaultMinWidths: Record<string, number> = {};
 	// [GLR-7809] the gridReady auto-size measured the headers only: the first rows with data finish it, unless a grid state or the user set the widths first
 	autoSizeOnFirstData = false;
+	// [GLR-7809] canvas context for measuring the text of rows that are loaded but not rendered
+	textMeasureContext: CanvasRenderingContext2D | null = null;
 
 	// root foundset change listener remover
 	removeChangeListenerFunction: any = null;
@@ -888,7 +890,7 @@ export class DataGrid extends NGGridDirective {
 					}, 500);
 				} else {
 					if (e.source === 'autosizeColumns' && e.finished && e.columns) {
-						this.setFlexColumnMinWidths(e.columns);
+						this.finishAutoSize(e.columns);
 					}
 					this.sizeHeader();
 					this.storeColumnsState(e.source === 'api');
@@ -1746,7 +1748,7 @@ export class DataGrid extends NGGridDirective {
 			if (colDef['flex'] === undefined) {
 				noFlexColumns.push(col);
 			} else if (col.getFlex() && !this.hasOwnMinWidth(col)) {
-				// [GLR-7809] measured too: setFlexColumnMinWidths makes its auto-size width its minWidth
+				// [GLR-7809] measured too: finishAutoSize makes its auto-size width its minWidth
 				this.flexOfColumnsToMeasure[col.getColId()] = col.getFlex()!;
 				flexColumns.push(col);
 			}
@@ -1755,30 +1757,85 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	/**
-	 * [GLR-7809] A flex column only grows: its auto-size width becomes its minWidth, so a narrow grid scrolls
+	 * [GLR-7809] AG Grid's auto-size measures the rendered rows only: a column is widened for the longest text of
+	 * all loaded rows. A flex column only grows: its auto-size width becomes its minWidth, so a narrow grid scrolls
 	 * instead of squeezing it. Auto-sizing dropped its flex, which is put back here.
 	 *
 	 * @param autoSizedColumns the columns of the finished auto-size
 	 */
-	setFlexColumnMinWidths(autoSizedColumns: Column[]) {
-		const flexState = [];
+	finishAutoSize(autoSizedColumns: Column[]) {
+		const loadedRows: IRowNode[] = [];
+		this.agGrid()!.api.forEachNode((node: IRowNode) => {
+			if (node.data && !node.group && loadedRows.length < 200) loadedRows.push(node);
+		});
+		const columnState = [];
 		for (const col of autoSizedColumns) {
 			const colId = col.getColId();
 			const flex = this.flexOfColumnsToMeasure[colId];
+			const width = Math.max(col.getActualWidth(), this.getLoadedRowsWidth(col, loadedRows));
 			if (flex) {
-				const width = col.getActualWidth();
 				if (this.flexColumnDefaultMinWidths[colId] === undefined) {
 					this.flexColumnDefaultMinWidths[colId] = col.getMinWidth();
 				}
 				this.setColumnMinWidth(col, width);
 				this.flexColumnMinWidths[colId] = width;
-				flexState.push({ colId, flex });
+				columnState.push({ colId, flex });
 				delete this.flexOfColumnsToMeasure[colId];
+			} else if (width > col.getActualWidth()) {
+				columnState.push({ colId, width });
 			}
 		}
-		if (flexState.length) {
-			this.agGrid()!.api.applyColumnState({ state: flexState });
+		if (columnState.length) {
+			this.agGrid()!.api.applyColumnState({ state: columnState });
 		}
+	}
+
+	/**
+	 * [GLR-7809] The width a column needs for the longest formatted text of the given rows, measured on a canvas in
+	 * the font of a rendered cell of the column, plus the padding AG Grid's auto-size adds.
+	 *
+	 * @param col AG Grid column
+	 * @param rowNodes the loaded rows
+	 * @return the width, 0 when it cannot be measured (no rendered cell, a checkbox or html column)
+	 */
+	getLoadedRowsWidth(col: Column, rowNodes: IRowNode[]): number {
+		const column = this.getColumn(col.getColDef().field);
+		if (!column || !rowNodes.length || column.editType === 'CHECKBOX' || column.showAs === 'html' || column.showAs === 'sanitizedHtml') {
+			return 0;
+		}
+		const cell = this.agGridElementRef()!.nativeElement.querySelector('.ag-row .ag-cell[col-id="' + CSS.escape(col.getColId()) + '"]');
+		const valueElement = cell ? cell.querySelector('.ag-cell-value') || cell : null;
+		if (!valueElement) {
+			return 0;
+		}
+		// padding and borders from the cell down to the element holding the text
+		let extraWidth = this.agGrid()!.api.getGridOption('autoSizePadding') ?? 20;
+		for (let element: Element | null = valueElement; element && element !== cell.parentElement; element = element.parentElement) {
+			const style = getComputedStyle(element);
+			extraWidth += parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+		}
+		const valueStyle = getComputedStyle(valueElement);
+		const context = this.getTextMeasureContext();
+		context.font = valueStyle.fontStyle + ' ' + valueStyle.fontWeight + ' ' + valueStyle.fontSize + ' ' + valueStyle.fontFamily;
+		let textWidth = 0;
+		for (const rowNode of rowNodes) {
+			const text = this.agGrid()!.api.getCellValue({ rowNode, colKey: col, useFormatter: true });
+			if (typeof text === 'string' || typeof text === 'number') {
+				// the cell shows it on one line
+				textWidth = Math.max(textWidth, context.measureText(String(text).replace(/\s+/g, ' ')).width);
+			}
+		}
+		return textWidth ? Math.ceil(textWidth + extraWidth) : 0;
+	}
+
+	/**
+	 * @return a canvas context to measure text with, created once
+	 */
+	getTextMeasureContext(): CanvasRenderingContext2D {
+		if (!this.textMeasureContext) {
+			this.textMeasureContext = this.doc.createElement('canvas').getContext('2d')!;
+		}
+		return this.textMeasureContext;
 	}
 
 	/**
