@@ -3,6 +3,7 @@ import {
 	ColDef, Column, IRowNode, IServerSideDatasource, IServerSideGetRowsParams, LoadSuccessParams,
 	SortChangedEvent,
 	DisplayedColumnsChangedEvent,
+	DragStartedEvent,
 	GetMainMenuItemsParams,
 	ProcessRowParams
 } from 'ag-grid-community';
@@ -376,6 +377,8 @@ export class DataGrid extends NGGridDirective {
 	flexOfColumnsToMeasure: Record<string, number> = {};
 	// [GLR-7809] auto-size width of the flex columns without a minWidth of their own, by colId
 	flexColumnMinWidths: Record<string, number> = {};
+	// [GLR-7809] minWidth of those columns before it was measured, for a user resizing one by hand
+	flexColumnDefaultMinWidths: Record<string, number> = {};
 
 	// root foundset change listener remover
 	removeChangeListenerFunction: any = null;
@@ -831,6 +834,7 @@ export class DataGrid extends NGGridDirective {
 					this.refreshAgGridServerSide();
 				}
 			},
+			onDragStarted: (e: DragStartedEvent) => this.releaseFlexColumnMinWidth(e.target),
 			onColumnResized: (e: ColumnResizedEvent) => {
 				if (e.source === 'uiColumnResized') {
 					if (this.sizeHeaderAndColumnsToFitTimeout !== null) {
@@ -1758,10 +1762,11 @@ export class DataGrid extends NGGridDirective {
 			const flex = this.flexOfColumnsToMeasure[colId];
 			if (flex) {
 				const width = col.getActualWidth();
+				if (this.flexColumnDefaultMinWidths[colId] === undefined) {
+					this.flexColumnDefaultMinWidths[colId] = col.getMinWidth();
+				}
+				this.setColumnMinWidth(col, width);
 				this.flexColumnMinWidths[colId] = width;
-				col.getColDef().minWidth = width;
-				// AG Grid has no API for a column's minWidth: the column keeps its own copy of the colDef value
-				(col as any).minWidth = width;
 				flexState.push({ colId, flex });
 				delete this.flexOfColumnsToMeasure[colId];
 			}
@@ -1769,6 +1774,32 @@ export class DataGrid extends NGGridDirective {
 		if (flexState.length) {
 			this.agGrid()!.api.applyColumnState({ state: flexState });
 		}
+	}
+
+	/**
+	 * [GLR-7809] The measured minWidth only stops the grid from squeezing a column: a user resizing it by hand can
+	 * make it narrower than its content again, so it gets its default minWidth back when the drag starts.
+	 *
+	 * @param dragTarget the element the drag started on
+	 */
+	releaseFlexColumnMinWidth(dragTarget: Element) {
+		const headerCell = dragTarget && dragTarget.classList.contains('ag-header-cell-resize') ? dragTarget.closest('.ag-header-cell') : null;
+		const colId = headerCell ? headerCell.getAttribute('col-id') : null;
+		const col = colId && this.flexColumnMinWidths[colId] !== undefined ? this.agGrid()!.api.getColumn(colId) : null;
+		if (col) {
+			this.setColumnMinWidth(col, this.flexColumnDefaultMinWidths[colId!]);
+			delete this.flexColumnMinWidths[colId!];
+		}
+	}
+
+	/**
+	 * @param col AG Grid column
+	 * @param minWidth
+	 */
+	setColumnMinWidth(col: Column, minWidth: number) {
+		col.getColDef().minWidth = minWidth;
+		// AG Grid has no API for a column's minWidth: the column keeps its own copy of the colDef value
+		(col as any).minWidth = minWidth;
 	}
 
 	/**

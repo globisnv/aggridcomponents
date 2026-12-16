@@ -855,7 +855,7 @@ describe('DataGrid.fireFilterAppliedWhenDone (MOE-275)', () => {
 describe('DataGrid - flex columns only grow (GLR-7809)', () => {
     let component: DataGrid;
     let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
-    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn> };
+    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn>, getColumn: ReturnType<typeof vi.fn> };
 
     function makeAgColumn(colId: string, colDef: Record<string, any>, flex: number | null, actualWidth = 0): any {
         return {
@@ -863,6 +863,9 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             getColDef: () => colDef,
             getFlex: () => flex,
             getActualWidth: () => actualWidth,
+            getMinWidth() {
+                return this.minWidth;
+            },
             minWidth: 20
         };
     }
@@ -884,7 +887,7 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             { columnid: 'active' }
         ] as unknown as DataGridColumn[]);
 
-        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn() };
+        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn(), getColumn: vi.fn() };
     });
 
     // the grid is ready asynchronously, possibly after the test environment is gone: its onGridReady then cannot create a MouseEvent
@@ -937,6 +940,7 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
             expect(code.minWidth).toBe(120);
             expect(active.minWidth).toBe(20);
             expect(component.flexColumnMinWidths).toEqual({ code: 120 });
+            expect(component.flexColumnDefaultMinWidths).toEqual({ code: 20 });
             expect(component.flexOfColumnsToMeasure).toEqual({});
             expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'code', flex: 1 }] });
         });
@@ -948,6 +952,45 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
 
             expect(component.flexColumnMinWidths).toEqual({});
             expect(api.applyColumnState).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('releaseFlexColumnMinWidth', () => {
+        function makeResizeBar(colId: string): Element {
+            const headerCell = document.createElement('div');
+            headerCell.className = 'ag-header-cell';
+            headerCell.setAttribute('col-id', colId);
+            const resizeBar = document.createElement('div');
+            resizeBar.className = 'ag-header-cell-resize';
+            headerCell.appendChild(resizeBar);
+            return resizeBar;
+        }
+
+        it('gives a measured flex column its default minWidth back when the user starts resizing it', () => {
+            const codeColDef: Record<string, any> = { field: 'code', flex: 1, minWidth: 120 };
+            const code = makeAgColumn('code', codeColDef, 1, 300);
+            code.minWidth = 120;
+            api.getColumn.mockReturnValue(code);
+            component.flexColumnMinWidths = { code: 120 };
+            component.flexColumnDefaultMinWidths = { code: 20 };
+
+            withApi(() => component.releaseFlexColumnMinWidth(makeResizeBar('code')));
+
+            expect(api.getColumn).toHaveBeenCalledWith('code');
+            expect(codeColDef.minWidth).toBe(20);
+            expect(code.minWidth).toBe(20);
+            expect(component.flexColumnMinWidths).toEqual({});
+        });
+
+        it('leaves a column alone that has no measured minWidth, and a drag that is no column resize', () => {
+            component.flexColumnMinWidths = { code: 120 };
+
+            withApi(() => component.releaseFlexColumnMinWidth(makeResizeBar('name')));
+            const moveHandle = makeResizeBar('code').parentElement!;
+            withApi(() => component.releaseFlexColumnMinWidth(moveHandle));
+
+            expect(api.getColumn).not.toHaveBeenCalled();
+            expect(component.flexColumnMinWidths).toEqual({ code: 120 });
         });
     });
 
