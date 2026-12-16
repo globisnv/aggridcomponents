@@ -5,6 +5,7 @@ import { ServoyPublicTestingModule, ServoyApiTesting } from '@servoy/public';
 import { DataGrid, DataGridColumn, NULL_VALUE, isNullGroupKey } from './datagrid';
 import { SortChangedEvent } from 'ag-grid-community';
 import { AgGridModule } from 'ag-grid-angular';
+import { GRID_EVENT_TYPES } from '../nggrid';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 describe('DataGrid - onShow foundset.sort crash & init ordering (SVY-21479)', () => {
@@ -991,6 +992,43 @@ describe('DataGrid - flex columns only grow (GLR-7809)', () => {
 
             expect(api.getColumn).not.toHaveBeenCalled();
             expect(component.flexColumnMinWidths).toEqual({ code: 120 });
+        });
+    });
+
+    describe('sizeHeaderAndColumnsToFit with columnsAutoSizingOn', () => {
+        let autoSizeSpy: ReturnType<typeof vi.spyOn>;
+        let renderedNodes: any[];
+
+        beforeEach(() => {
+            component.initialColumnsAutoSizing = 'AUTO_SIZE';
+            component._columnsAutoSizing.set('AUTO_SIZE');
+            component.agGridOptions = {} as any;
+            fixture.componentRef.setInput('columnsAutoSizingOn', { gridReady: true, gridRowPostCreate: false });
+            vi.spyOn(component, 'agGridElementRef').mockReturnValue({ nativeElement: { clientWidth: 1000, clientHeight: 400 } } as any);
+            vi.spyOn(component, 'sizeHeader').mockImplementation(() => {});
+            autoSizeSpy = vi.spyOn(component, 'autoSizeColumns').mockImplementation(() => {});
+            renderedNodes = [];
+            (api as any).getRenderedNodes = () => renderedNodes;
+        });
+
+        it('auto-sizes again on the first rows with data when the gridReady auto-size only had loading rows', () => {
+            renderedNodes = [{ data: undefined }];
+            withApi(() => component.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_READY));
+            renderedNodes = [{ data: { code: 'AD' } }];
+            withApi(() => component.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_ROW_POST_CREATE));
+            // a later reload follows gridRowPostCreate of columnsAutoSizingOn again
+            withApi(() => component.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_ROW_POST_CREATE));
+
+            expect(autoSizeSpy).toHaveBeenCalledTimes(2);
+            expect(component.gridReadyAutoSizedWithoutData).toBe(false);
+        });
+
+        it('does not auto-size on the rows with data when the gridReady auto-size measured data already', () => {
+            renderedNodes = [{ data: { code: 'AD' } }];
+            withApi(() => component.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_READY));
+            withApi(() => component.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_ROW_POST_CREATE));
+
+            expect(autoSizeSpy).toHaveBeenCalledTimes(1);
         });
     });
 

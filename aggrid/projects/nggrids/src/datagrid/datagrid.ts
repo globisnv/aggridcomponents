@@ -379,6 +379,8 @@ export class DataGrid extends NGGridDirective {
 	flexColumnMinWidths: Record<string, number> = {};
 	// [GLR-7809] minWidth of those columns before it was measured, for a user resizing one by hand
 	flexColumnDefaultMinWidths: Record<string, number> = {};
+	// [GLR-7809] the gridReady auto-size ran before any row had data, so it measured the headers only
+	gridReadyAutoSizedWithoutData = false;
 
 	// root foundset change listener remover
 	removeChangeListenerFunction: any = null;
@@ -1822,7 +1824,9 @@ export class DataGrid extends NGGridDirective {
 			const agColumnsAutoSizingOn = this.getColumnsAutoSizingOn();
 			let useColumnsAutoSizing = this._columnsAutoSizing();
 			if (this.initialColumnsAutoSizing !== 'NONE' && agColumnsAutoSizingOn) {
-				useColumnsAutoSizing = (agColumnsAutoSizingOn as any)[eventType!] === true ? this.initialColumnsAutoSizing : 'NONE';
+				// [GLR-7809] the first rows with data finish a gridReady auto-size that only measured loading rows
+				const sizingEvent = eventType === GRID_EVENT_TYPES.GRID_ROW_POST_CREATE && this.gridReadyAutoSizedWithoutData ? GRID_EVENT_TYPES.GRID_READY : eventType;
+				useColumnsAutoSizing = (agColumnsAutoSizingOn as any)[sizingEvent!] === true ? this.initialColumnsAutoSizing : 'NONE';
 			}
 
 			switch (useColumnsAutoSizing) {
@@ -1837,6 +1841,7 @@ export class DataGrid extends NGGridDirective {
 						if (autoSizeElement && autoSizeElement.clientWidth > 0 && autoSizeElement.clientHeight > 0) {
 							const skipHeader = this.agGridOptions.skipHeaderOnAutoSize === true ? true : false;
 							this.autoSizeColumns(skipHeader);
+							this.gridReadyAutoSizedWithoutData = eventType === GRID_EVENT_TYPES.GRID_READY && !agGrid!.api.getRenderedNodes().some(node => node.data);
 						} else {
 							// grid is not visible, defer auto-sizing until it becomes visible
 							this.needsAutoSizeOnShow = true;
