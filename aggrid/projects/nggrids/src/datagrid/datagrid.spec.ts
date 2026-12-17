@@ -5,7 +5,7 @@ import { ServoyPublicTestingModule, ServoyApiTesting } from '@servoy/public';
 import { DataGrid, DataGridColumn, NULL_VALUE, isNullGroupKey } from './datagrid';
 import { SortChangedEvent } from 'ag-grid-community';
 import { AgGridModule } from 'ag-grid-angular';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 describe('DataGrid - onShow foundset.sort crash & init ordering (SVY-21479)', () => {
     let component: DataGrid;
@@ -808,5 +808,71 @@ describe('DataGrid.isRowsOfGroup (ECS-2799)', () => {
         const group = [{ data: { status: 'A' } }];
         expect(isRowsOfGroup([{ status: 'A' }], ['A'], group)).toBe(true);
         expect(isRowsOfGroup([{ status: 'B' }], ['A'], group)).toBe(false);
+    });
+});
+
+describe('DataGrid.scrollToSelectionEx', () => {
+    let component: DataGrid;
+    let api: any;
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        const fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        fixture.componentRef.setInput('columns', [{ columnid: 'code' } as unknown as DataGridColumn]);
+        api = {
+            isDestroyed: vi.fn(() => false),
+            getRowGroupColumns: vi.fn(() => []),
+            getCacheBlockState: vi.fn(() => ({ 0: { startRow: 0, endRow: 50 } })),
+            getDisplayedRowCount: vi.fn(() => 200),
+            setRowCount: vi.fn(),
+            ensureIndexVisible: vi.fn()
+        };
+        component.foundset = { foundset: { selectedRowIndexes: [3], serverSize: 200 } } as any;
+        component.isRowAutoHeight = true;
+        component.scrollToSelectionWhenSelectionReady = false;
+    });
+
+    // the grid is ready asynchronously, possibly after the test environment is gone: its onGridReady then cannot create a MouseEvent
+    afterEach(() => {
+        component.createJSEvent = () => ({}) as any;
+    });
+
+    function scrollToSelection() {
+        // mocked only for this call, so the grid's own lifecycle keeps the real api
+        const agGridSpy = vi.spyOn(component, 'agGrid').mockReturnValue({ api } as any);
+        try {
+            component.scrollToSelectionEx();
+        } finally {
+            agGridSpy.mockRestore();
+        }
+    }
+
+    it('scrolls to the selected row', () => {
+        scrollToSelection();
+
+        expect(api.ensureIndexVisible).toHaveBeenCalledWith(3, 'middle');
+        expect(component.scrollToSelectionWhenSelectionReady).toBe(false);
+    });
+
+    it('does nothing when the grid is already destroyed', () => {
+        api.isDestroyed.mockReturnValue(true);
+        api.getCacheBlockState.mockReturnValue(undefined);
+
+        expect(() => scrollToSelection()).not.toThrow();
+        expect(api.ensureIndexVisible).not.toHaveBeenCalled();
+    });
+
+    it('scrolls again once the rows are loaded when the grid has no row store yet', () => {
+        api.getCacheBlockState.mockReturnValue(undefined);
+
+        expect(() => scrollToSelection()).not.toThrow();
+        expect(component.scrollToSelectionWhenSelectionReady).toBe(true);
     });
 });
