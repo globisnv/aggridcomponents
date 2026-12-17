@@ -1,11 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NO_ERRORS_SCHEMA, SimpleChange } from '@angular/core';
 import { ServoyPublicTestingModule, ServoyApiTesting } from '@servoy/public';
 import { DataGrid, DataGridColumn, NULL_VALUE, isNullGroupKey } from './datagrid';
 import { SortChangedEvent } from 'ag-grid-community';
 import { AgGridModule } from 'ag-grid-angular';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 describe('DataGrid - onShow foundset.sort crash & init ordering (SVY-21479)', () => {
     let component: DataGrid;
@@ -849,5 +849,219 @@ describe('DataGrid.fireFilterAppliedWhenDone (MOE-275)', () => {
         component.fireFilterAppliedWhenDone(filterPromise);
         await filterPromise.catch(() => {});
         expect(onFilterApplied).not.toHaveBeenCalled();
+    });
+});
+
+describe('DataGrid - flex columns only grow (GLR-7809)', () => {
+    let component: DataGrid;
+    let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
+    let api: { getAllDisplayedColumns: ReturnType<typeof vi.fn>, autoSizeColumns: ReturnType<typeof vi.fn>, applyColumnState: ReturnType<typeof vi.fn>, getColumn: ReturnType<typeof vi.fn> };
+
+    function makeAgColumn(colId: string, colDef: Record<string, any>, flex: number | null, actualWidth = 0): any {
+        return {
+            getColId: () => colId,
+            getColDef: () => colDef,
+            getFlex: () => flex,
+            getActualWidth: () => actualWidth,
+            getMinWidth() {
+                return this.minWidth;
+            },
+            minWidth: 20
+        };
+    }
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        fixture.componentRef.setInput('columns', [
+            { columnid: 'code' },
+            { columnid: 'name' },
+            { columnid: 'remark', minWidth: 150 },
+            { columnid: 'active' }
+        ] as unknown as DataGridColumn[]);
+
+        api = { getAllDisplayedColumns: vi.fn(), autoSizeColumns: vi.fn(), applyColumnState: vi.fn(), getColumn: vi.fn() };
+    });
+
+    // the grid is ready asynchronously, possibly after the test environment is gone: its onGridReady then cannot create a MouseEvent
+    afterEach(() => {
+        component.createJSEvent = () => ({}) as any;
+    });
+
+    function withApi(callback: () => void) {
+        // mocked only for this call, so the grid's own lifecycle keeps the real api
+        const agGridSpy = vi.spyOn(component, 'agGrid').mockReturnValue({ api } as any);
+        callback();
+        agGridSpy.mockRestore();
+    }
+
+    describe('autoSizeColumns', () => {
+        it('auto-sizes the non-flex columns and the flex columns without a minWidth of their own', () => {
+            const code = makeAgColumn('code', { field: 'code', flex: 1 }, 1);
+            const name = makeAgColumn('name', { field: 'name', flex: 2 }, 2);
+            const remark = makeAgColumn('remark', { field: 'remark', flex: 1 }, 1);
+            const active = makeAgColumn('active', { field: 'active' }, null);
+            api.getAllDisplayedColumns.mockReturnValue([code, name, remark, active]);
+
+            withApi(() => component.autoSizeColumns(false));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([active, code, name], false);
+            expect(component.flexOfColumnsToMeasure).toEqual({ code: 1, name: 2 });
+        });
+
+        it('measures a flex column with minWidth 0, as a column added by a custom view', () => {
+            fixture.componentRef.setInput('columns', [{ columnid: 'status', minWidth: 0 }] as unknown as DataGridColumn[]);
+            const status = makeAgColumn('status', { field: 'status', flex: 1, minWidth: 0 }, 1);
+            api.getAllDisplayedColumns.mockReturnValue([status]);
+
+            withApi(() => component.autoSizeColumns(false));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([status], false);
+            component.flexColumnMinWidths = { status: 180 };
+            expect((component.getColumnDefs() as any[])[0].minWidth).toBe(180);
+        });
+
+        it('leaves a flex column alone whose flex was taken away, as by a column state with a width', () => {
+            const code = makeAgColumn('code', { field: 'code', flex: 1 }, null);
+            api.getAllDisplayedColumns.mockReturnValue([code]);
+
+            withApi(() => component.autoSizeColumns(true));
+
+            expect(api.autoSizeColumns).toHaveBeenCalledWith([], true);
+            expect(component.flexOfColumnsToMeasure).toEqual({});
+        });
+    });
+
+    describe('setFlexColumnMinWidths', () => {
+        it('makes the auto-size width of a measured flex column its minWidth and puts its flex back', () => {
+            const codeColDef: Record<string, any> = { field: 'code', flex: 1 };
+            const code = makeAgColumn('code', codeColDef, null, 120);
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+            component.flexOfColumnsToMeasure = { code: 1 };
+
+            withApi(() => component.setFlexColumnMinWidths([code, active]));
+
+            expect(codeColDef.minWidth).toBe(120);
+            expect(code.minWidth).toBe(120);
+            expect(active.minWidth).toBe(20);
+            expect(component.flexColumnMinWidths).toEqual({ code: 120 });
+            expect(component.flexColumnDefaultMinWidths).toEqual({ code: 20 });
+            expect(component.flexOfColumnsToMeasure).toEqual({});
+            expect(api.applyColumnState).toHaveBeenCalledWith({ state: [{ colId: 'code', flex: 1 }] });
+        });
+
+        it('changes nothing for an auto-size without measured flex columns', () => {
+            const active = makeAgColumn('active', { field: 'active' }, null, 80);
+
+            withApi(() => component.setFlexColumnMinWidths([active]));
+
+            expect(component.flexColumnMinWidths).toEqual({});
+            expect(api.applyColumnState).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('releaseFlexColumnMinWidth', () => {
+        function makeResizeBar(colId: string): Element {
+            const headerCell = document.createElement('div');
+            headerCell.className = 'ag-header-cell';
+            headerCell.setAttribute('col-id', colId);
+            const resizeBar = document.createElement('div');
+            resizeBar.className = 'ag-header-cell-resize';
+            headerCell.appendChild(resizeBar);
+            return resizeBar;
+        }
+
+        it('gives a measured flex column its default minWidth back when the user starts resizing it', () => {
+            const codeColDef: Record<string, any> = { field: 'code', flex: 1, minWidth: 120 };
+            const code = makeAgColumn('code', codeColDef, 1, 300);
+            code.minWidth = 120;
+            api.getColumn.mockReturnValue(code);
+            component.flexColumnMinWidths = { code: 120 };
+            component.flexColumnDefaultMinWidths = { code: 20 };
+
+            withApi(() => component.releaseFlexColumnMinWidth(makeResizeBar('code')));
+
+            expect(api.getColumn).toHaveBeenCalledWith('code');
+            expect(codeColDef.minWidth).toBe(20);
+            expect(code.minWidth).toBe(20);
+            expect(component.flexColumnMinWidths).toEqual({});
+        });
+
+        it('leaves a column alone that has no measured minWidth, and a drag that is no column resize', () => {
+            component.flexColumnMinWidths = { code: 120 };
+
+            withApi(() => component.releaseFlexColumnMinWidth(makeResizeBar('name')));
+            const moveHandle = makeResizeBar('code').parentElement!;
+            withApi(() => component.releaseFlexColumnMinWidth(moveHandle));
+
+            expect(api.getColumn).not.toHaveBeenCalled();
+            expect(component.flexColumnMinWidths).toEqual({ code: 120 });
+        });
+    });
+
+    describe('getColumnDefs', () => {
+        it('keeps the measured minWidth of a flex column, but a minWidth of the column itself wins', () => {
+            component.flexColumnMinWidths = { code: 120, remark: 90 };
+
+            const colDefs = component.getColumnDefs() as any[];
+
+            expect(colDefs.find(def => def.field === 'code').minWidth).toBe(120);
+            expect(colDefs.find(def => def.field === 'remark').minWidth).toBe(150);
+            expect(colDefs.find(def => def.field === 'name').minWidth).toBeUndefined();
+        });
+    });
+
+    describe('auto-size on the first rows with data', () => {
+        let rowsHaveData: boolean;
+
+        beforeEach(() => {
+            rowsHaveData = false;
+            component.initialColumnsAutoSizing = 'AUTO_SIZE';
+            component.agGridOptions = {} as any;
+            fixture.componentRef.setInput('columnsAutoSizingOn', { gridReady: true, gridRowPostCreate: false });
+            Object.assign(api, { getRenderedNodes: vi.fn(() => rowsHaveData ? [{ data: {} }] : [{ data: undefined }]), setGridOption: vi.fn() });
+            const gridElement = document.createElement('div');
+            Object.defineProperty(gridElement, 'clientWidth', { value: 500 });
+            Object.defineProperty(gridElement, 'clientHeight', { value: 300 });
+            vi.spyOn(component, 'agGridElementRef').mockReturnValue({ nativeElement: gridElement } as any);
+            vi.spyOn(component, 'sizeHeader').mockImplementation(() => {});
+            vi.spyOn(component, 'autoSizeColumns').mockImplementation(() => {});
+        });
+
+        it('finishes a gridReady auto-size that measured loading rows only, once', () => {
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not auto-size again when gridReady already measured rows with data', () => {
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the widths of a grid state applied before the rows had data', () => {
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridReady'));
+            component.isGridReady = true;
+            vi.spyOn(component, 'restoreColumnsState').mockImplementation(() => {});
+            vi.spyOn(component, '_internalColumnState').mockReturnValue('{"columnState":[]}');
+            component.svyOnChanges({ _internalColumnState: new SimpleChange(undefined, '{"columnState":[]}', false) });
+            rowsHaveData = true;
+            withApi(() => component.sizeHeaderAndColumnsToFit('gridRowPostCreate'));
+
+            expect(component.autoSizeColumns).toHaveBeenCalledTimes(1);
+        });
     });
 });
