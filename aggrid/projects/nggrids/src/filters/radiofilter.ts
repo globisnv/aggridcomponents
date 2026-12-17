@@ -46,8 +46,9 @@ import { FilterDirective } from './filter';
 })
 export class RadioFilter extends FilterDirective {
 
-    checkboxStateValues: string[] = ['No', 'Yes', ''];
-    checkboxState: string = '';  // Toggle between 'No' - unchecked, 'Yes' - checked, and '' - indeterminate
+    // [GLR-7897] click order from no filter: 'Yes' (checked) first, then 'No' (unchecked)
+    checkboxStateValues: string[] = ['Yes', 'No', ''];
+    checkboxState: string = '';  // Toggle between 'Yes' - checked, 'No' - unchecked, and '' - indeterminate
     private _lastFilterValue: string | null = null;
     private _lastSecondFilterValue: string | null = null;
 
@@ -170,10 +171,10 @@ export class RadioFilter extends FilterDirective {
 
     updateCheckboxUI() {
         const elementRef = this.elementRef()!;
-      if (this.checkboxState === this.checkboxStateValues[0]) {
+      if (this.checkboxState === 'No') {
         elementRef.nativeElement.indeterminate = false;
         elementRef.nativeElement.checked = false;
-      } else if (this.checkboxState === this.checkboxStateValues[1]) {
+      } else if (this.checkboxState === 'Yes') {
         elementRef.nativeElement.indeterminate = false;
         elementRef.nativeElement.checked = true;
       } else {
