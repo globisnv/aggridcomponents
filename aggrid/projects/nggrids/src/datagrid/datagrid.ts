@@ -4066,6 +4066,9 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	scrollToSelectionEx(foundsetManager?: any) {
+		// ag grid fires selectionChanged asynchronously, so it can arrive after the form is closed
+		if (this.agGrid()!.api.isDestroyed()) return;
+
 		// don't do anything if there is no columns
 		const columns = this.columns();
 		if (!columns || columns.length === 0) {
@@ -4088,7 +4091,7 @@ export class DataGrid extends NGGridDirective {
 
 			if (this.isRowAutoHeight) {
 				let isRowLoadedInCache = false;
-				const cache = this.agGrid()!.api.getCacheBlockState();
+				const cache = this.agGrid()!.api.getCacheBlockState() ?? {};
 				for (const value of Object.values(cache)) {
 					if ((value as any)['startRow'] !== undefined && (value as any)['endRow'] !== undefined) {
 						if (foundsetManager.foundset.selectedRowIndexes[0] >= (value as any)['startRow'] &&
