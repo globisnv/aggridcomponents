@@ -546,6 +546,8 @@ export class DataGrid extends NGGridDirective {
 			debug: false,
 			rowModelType: 'serverSide',
 			rowGroupPanelShow: 'onlyWhenGrouping', // TODO expose property,
+			// [ECSD-919] a grouped column stays visible, so its floating filter can still be used
+			suppressGroupChangesColumnVisibility: 'suppressHideOnGroup',
 			onGridReady: (event) => {
 				this.onGridReadyBase();
 				this.log.debug('gridReady');
@@ -2780,7 +2782,8 @@ export class DataGrid extends NGGridDirective {
 		let returnValueFormatted = false;
 		let checkboxEl = null;
 
-		if (col && col.editType === 'CHECKBOX' && !params.node.group) {
+		// [ECSD-919] a group of a checkbox column shows the checkbox too, the blank group stays empty
+		if (col && col.editType === 'CHECKBOX' && (!params.node.group || (value != null && value !== NULL_VALUE && value !== ''))) {
 			checkboxEl = this.doc.createElement('i');
 			checkboxEl.className = this.getIconCheckboxEditor(this.isInFindMode() && value === '' ? null : this.getCheckboxEditorBooleanValue(value));
 		} else {
@@ -3566,7 +3569,9 @@ export class DataGrid extends NGGridDirective {
 
 		const agGrid = this.agGrid();
 		const rows = agGrid && agGrid.api ? agGrid.api.getSelectedRows() : null;
-		return rows && rows.length > 0 ? this.getValuelistEx(rows[0], params.column.getColId()) : null;
+		if (rows && rows.length > 0) return this.getValuelistEx(rows[0], params.column.getColId());
+		// [ECSD-919] grouping deselects all rows: use the valuelist of the first row, as getValuelistEx does without a row
+		return column && column.valuelist && column.valuelist.length > 0 ? column.valuelist[0] : null;
 	}
 
 	/**
@@ -4887,12 +4892,9 @@ export class DataGrid extends NGGridDirective {
 		this.log.debug(event);
 
 		// store in columns the change
-		// [GLR-7492] a grouping set through the API (a restored column state) keeps the filter restored with it
-		const keepFilter = event?.source === 'api';
+		// [ECSD-919] grouping keeps the header filters: the groups are built from the filtered rows
 		if (rowGroupCols.length === 0) {
 			if (this.isGroupView) {
-				// clear filter
-				if (!keepFilter) this.agGrid()!.api.setFilterModel(null);
 				this.agGrid()!.api.deselectAll();
 			}
 			this.isGroupView = false;
@@ -4914,8 +4916,6 @@ export class DataGrid extends NGGridDirective {
 
 		} else {
 			if (!this.isGroupView) {
-				// clear filter
-				if (!keepFilter) this.agGrid()!.api.setFilterModel(null);
 				this.agGrid()!.api.deselectAll();
 			}
 			this.isGroupView = true;
@@ -6593,6 +6593,8 @@ class GroupManager {
 
 	foundsetRefGetterQueue: any[] = [];
 	foundsetRefGetterPendingPromise = false;
+	// the filter model the cached group foundsets were made with
+	cacheFilterModel: any = null;
 
 	constructor(public dataGrid: DataGrid) {
 		this.hashTree = new GroupHashCache(this.dataGrid);
@@ -6641,6 +6643,11 @@ class GroupManager {
 		const item = this.foundsetRefGetterQueue.shift();
 		if (!item) {
 			return false;
+		}
+		// [ECSD-919] the filter changed while the group query of the old filter was running: don't reuse its groups
+		if (this.cacheFilterModel !== this.dataGrid.filterModel) {
+			this.hashTree.removeCachedFoundsetAtLevel(0);
+			this.cacheFilterModel = this.dataGrid.filterModel;
 		}
 		try {
 			this.foundsetRefGetterPendingPromise = true;
