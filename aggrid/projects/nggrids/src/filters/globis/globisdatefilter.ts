@@ -1,11 +1,11 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DOCUMENT, ElementRef, OnDestroy, Renderer2, WritableSignal, computed, inject, signal, viewChild } from '@angular/core';
 import { FormattingService, MaskFormat, ServoyPublicService } from '@servoy/public';
-import type { I18NListener } from '@servoy/public';
 import type { TempusDominus } from '@eonasdan/tempus-dominus';
 import { DateTime as DateTimeLuxon } from 'luxon';
 import type { IAfterGuiAttachedParams } from 'ag-grid-community';
 import { DateFilter } from '../datefilter';
+import { GlobisFilterTranslations } from './filtertranslations';
 import { getPopupBodyMaxHeight } from './popupheight';
 
 let filterCount = 0;
@@ -191,10 +191,10 @@ class DateCondition {
 })
 export class GlobisDateFilter extends DateFilter implements OnDestroy {
     private readonly servoy = inject(ServoyPublicService);
+    private readonly messages = inject(GlobisFilterTranslations).get(this.servoy, Object.values(RELATIVE_OPERATORS).map((operator) => operator.key));
     private readonly formatting = inject(FormattingService);
     private readonly renderer = inject(Renderer2);
     private readonly document = inject(DOCUMENT);
-    private i18nListener: I18NListener | null = null;
     private hidePopup: (() => void) | undefined;
 
     readonly bodyRef = viewChild<ElementRef>('body');
@@ -215,8 +215,11 @@ export class GlobisDateFilter extends DateFilter implements OnDestroy {
     andCondition!: string;
     orCondition!: string;
     // the labels of the relative operators, translated once the i18n messages arrive
-    readonly labels = signal<Record<string, string>>(
-        Object.fromEntries(Object.keys(RELATIVE_OPERATORS).map((operator) => [operator, RELATIVE_OPERATORS[operator].text])));
+    readonly labels = computed<Record<string, string>>(() => Object.fromEntries(Object.keys(RELATIVE_OPERATORS).map((operator) => {
+        const text = this.messages()[RELATIVE_OPERATORS[operator].key];
+        // the labels of the extended filter builder start in lower case
+        return [operator, text ? text.charAt(0).toUpperCase() + text.slice(1) : RELATIVE_OPERATORS[operator].text];
+    })));
     readonly operatorLabels = computed<Record<string, string>>(() => ({
         equals: this.equals, notEqual: this.notEqual, lessThan: this.before, greaterThan: this.after, inRange: this.inRange,
         blank: this.blank, notBlank: this.notBlank, ...this.labels()
@@ -245,16 +248,6 @@ export class GlobisDateFilter extends DateFilter implements OnDestroy {
         this.after = localeText['after'] || 'After';
         this.andCondition = localeText['andCondition'] || 'AND';
         this.orCondition = localeText['orCondition'] || 'OR';
-        const operators = Object.keys(RELATIVE_OPERATORS);
-        this.i18nListener = this.servoy.listenForI18NMessages(...operators.map((operator) => RELATIVE_OPERATORS[operator].key)).messages((messages) => {
-            const labels: Record<string, string> = {};
-            for (const operator of operators) {
-                const text = messages.get(RELATIVE_OPERATORS[operator].key);
-                // the labels of the extended filter builder start in lower case
-                labels[operator] = text ? text.charAt(0).toUpperCase() + text.slice(1) : RELATIVE_OPERATORS[operator].text;
-            }
-            this.labels.set(labels);
-        });
     }
 
     // DateFilter makes the date pickers of the first condition
@@ -566,6 +559,5 @@ export class GlobisDateFilter extends DateFilter implements OnDestroy {
         this.picker2?.dispose();
         this.pickerTo2?.dispose();
         this.masks.forEach((mask) => mask.destroy());
-        this.i18nListener?.destroy();
     }
 }
