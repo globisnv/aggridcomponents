@@ -3571,7 +3571,9 @@ export class DataGrid extends NGGridDirective {
 		const rows = agGrid && agGrid.api ? agGrid.api.getSelectedRows() : null;
 		if (rows && rows.length > 0) return this.getValuelistEx(rows[0], params.column.getColId());
 		// [ECSD-919] grouping deselects all rows: use the valuelist of the first row, as getValuelistEx does without a row
-		return column && column.valuelist && column.valuelist.length > 0 ? column.valuelist[0] : null;
+		// [GLO-2399] only while the valuelist matches the loaded rows: filterList on the valuelist of a row that is gone throws in Servoy's viewport
+		const foundsetRows = this.myFoundset()?.viewPort?.rows;
+		return column && column.valuelist && column.valuelist.length > 0 && foundsetRows && column.valuelist.length === foundsetRows.length ? column.valuelist[0] : null;
 	}
 
 	/**
