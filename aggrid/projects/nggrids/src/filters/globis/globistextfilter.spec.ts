@@ -33,16 +33,17 @@ function createFilter(params: any): ComponentFixture<GlobisTextFilter> {
 }
 
 describe('GlobisTextFilter (GLR-7459)', () => {
-    let messages: Map<string, string>;
+    let listenForI18NMessages: any;
+    // sends i18n messages to the filters, as Servoy does when they arrive or the locale changes
+    let sendMessages: (messages: Map<string, string>) => void;
 
     beforeEach(() => {
         TestBed.configureTestingModule({ imports: [ServoyPublicTestingModule] });
-        messages = new Map();
         const listener = { messages: (callback: (m: Map<string, string>) => void) => {
-            callback(messages);
+            sendMessages = callback;
             return listener;
         }, destroy: vi.fn() };
-        vi.spyOn(TestBed.inject(ServoyPublicService), 'listenForI18NMessages').mockReturnValue(listener);
+        listenForI18NMessages = vi.spyOn(TestBed.inject(ServoyPublicService), 'listenForI18NMessages').mockReturnValue(listener);
     });
 
     afterEach(() => {
@@ -107,10 +108,20 @@ describe('GlobisTextFilter (GLR-7459)', () => {
             });
 
             it('uses the labels of the extended filter builder for the lists', () => {
-                messages.set('globis.label.extended_filter_builder$operator_not_in', 'niet in');
-                const translated = createFilter(popupParams());
+                sendMessages(new Map([['globis.label.extended_filter_builder$operator_not_in', 'niet in']]));
+                fixture.detectChanges();
 
-                const option = Array.from(translated.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>).find((o) => o.value === 'notIn')!;
+                const option = Array.from(fixture.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>).find((o) => o.value === 'notIn')!;
+                expect(option.textContent.trim()).toBe('Niet in');
+            });
+
+            it('asks the labels of the lists once for all filters of the client', () => {
+                const second = createFilter(popupParams());
+                sendMessages(new Map([['globis.label.extended_filter_builder$operator_not_in', 'niet in']]));
+                second.detectChanges();
+
+                expect(listenForI18NMessages).toHaveBeenCalledTimes(1);
+                const option = Array.from(second.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>).find((o) => o.value === 'notIn')!;
                 expect(option.textContent.trim()).toBe('Niet in');
             });
 

@@ -633,7 +633,7 @@ export class DataGrid extends NGGridDirective {
 					}
 					const _internalInitialColumnState = this.__internalInitialColumnState();
 					if (!_internalInitialColumnState) {
-						const currentColumnState = this._columnState();
+						const currentColumnState = this.withColumnsAutoSizing(this._columnState(), this.initialColumnsAutoSizing);
 						this.__internalInitialColumnState.set(currentColumnState);
 						this._internalInitialColumnStateChange.emit(currentColumnState);
 					}
@@ -1478,6 +1478,7 @@ export class DataGrid extends NGGridDirective {
 									this._columnState.set(initialState);
 								}
 								this.restoreColumnsState();
+								this.autoSizeAsOnGridReady(initialState);
 							}
 						}
 						break;
@@ -1739,6 +1740,46 @@ export class DataGrid extends NGGridDirective {
 		return value;
 	}
 
+
+	/**
+	 * [GLR-7521] The initial state is stored at grid ready, before the one-time auto-size on the first rows, and the grid
+	 * sets its columnsAutoSizing to NONE after it. The initial state keeps the auto sizing it started with, so a restore
+	 * of that state sizes the columns the same way.
+	 *
+	 * @param columnState the column state JSON
+	 * @param columnsAutoSizing the auto sizing the grid starts with
+	 */
+	withColumnsAutoSizing(columnState: string, columnsAutoSizing: string): string {
+		if (!columnState) return columnState;
+		try {
+			const columnStateJSON = JSON.parse(columnState);
+			columnStateJSON.columnsAutoSizing = columnsAutoSizing === undefined ? null : columnsAutoSizing;
+			return JSON.stringify(columnStateJSON);
+		} catch (e) {
+			return columnState;
+		}
+	}
+
+	/**
+	 * [GLR-7521] After a restore of the initial state, the columns get the auto-size of grid ready again; rows still
+	 * loading are measured when the first row with data is rendered.
+	 *
+	 * @param initialState the initial column state JSON, as withColumnsAutoSizing made it
+	 */
+	autoSizeAsOnGridReady(initialState: string) {
+		let columnStateJSON = null;
+		try {
+			columnStateJSON = initialState ? JSON.parse(initialState) : null;
+		} catch (e) {
+			return;
+		}
+		if (!columnStateJSON || !('columnsAutoSizing' in columnStateJSON) || columnStateJSON.columnsAutoSizing === 'NONE') return;
+		this._columnsAutoSizing.set(columnStateJSON.columnsAutoSizing);
+		this.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_READY);
+		if (this.autoSizeOnFirstData) {
+			this.columnsToFitAfterRowsRendered = true;
+		}
+	}
 
 	autoSizeColumns(skipHeader: boolean) {
 		const noFlexColumns = [];
