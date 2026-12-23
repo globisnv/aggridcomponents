@@ -4559,10 +4559,23 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	onMultipleSelectionChangedEx(e?: SelectionChangedEvent) {
-		if (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
+		// [GLR-5810] go on until an entry sends a selection request: one that sends none would leave the entries behind it,
+		// the user's clicks among them, waiting for the next selection change (a long shift range queued 164)
+		while (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
 			const queued = this.multipleSelectionEvents.shift()!;
+			// an entry without user intent only re-syncs the rows with the foundset, the last one of a run does that
+			if (this.multipleSelectionEvents.length && !this.hasSelectionIntent(queued.selectionEvent, queued.source)) {
+				continue;
+			}
 			this.onSelectionChangedEx(queued.selectionEvent, e!, queued.source);
 		}
+	}
+
+	/**
+	 * [GLR-5810] Whether a selection change may rebuild the foundset selection: a user click or key, or a select all of ag grid.
+	 */
+	hasSelectionIntent(selectionEvent: any, source: string | undefined): boolean {
+		return (!!selectionEvent || this.isSelectAllSource(source)) && this.isUserSelectionSource(source);
 	}
 
 	/**
@@ -4682,7 +4695,7 @@ export class DataGrid extends NGGridDirective {
 		// [JBA - PSA-3769] only a change with user intent may rebuild the foundset selection, ag grid
 		// bookkeeping falls through to selectedRowIndexesChanged() below which re-syncs the nodes
 		const selectionSource = source !== undefined ? source : agGridSelectionEvent?.source;
-		if ((selectionEvent || this.isSelectAllSource(selectionSource)) && this.isUserSelectionSource(selectionSource)) {
+		if (this.hasSelectionIntent(selectionEvent, selectionSource)) {
 			let foundsetIndexes: any;
 			// [JBA - PSA-3769] derive the new selection from the foundset selection, which is complete, plus
 			// what the user did. Reading it back from the row nodes would drop every selected record that
