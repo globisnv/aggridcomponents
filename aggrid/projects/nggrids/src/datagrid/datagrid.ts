@@ -1294,7 +1294,7 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	/**
-	 * [GLR-5810] Ticks the header checkbox when all rows are selected and clears it when not. With more rows to load
+	 * [GLR-5810] Ticks the header checkbox when all rows are selected (a single row always is) and clears it when not. With more rows to load
 	 * it keeps a tick (select all can stop at a maximum) but sets none. O(1): it compares counts and only touches
 	 * the header when the state changes.
 	 */
@@ -1309,7 +1309,7 @@ export class DataGrid extends NGGridDirective {
 		const selection = this.__internalCheckboxGroupSelection();
 		const checked = !!selection && selection.some(group => group.colId === colId && group.groupkey === undefined);
 		const selected = foundset.selectedRowIndexes ? foundset.selectedRowIndexes.length : 0;
-		const allLoadedSelected = selected > 1 && selected === foundset.serverSize;
+		const allLoadedSelected = selected > 0 && selected === foundset.serverSize;
 		const check = allLoadedSelected && (!foundset.hasMoreRows || checked);
 		if (check !== checked) {
 			this.setHeaderCheckboxState(colId, check);
