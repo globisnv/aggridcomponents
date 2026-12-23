@@ -1262,6 +1262,11 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	private onHeaderCheckClick(colId: any, event: Event): void {
+		// [GLR-5810] the server drops a click while it still handles the previous one, so the box keeps its state
+		if (this.headerCheckClickPending) {
+			event.preventDefault();
+			return;
+		}
 		this.setHeaderCheckboxState(colId, (event.target as any)['checked'] === true);
 		const onSelectedRowsChanged = this.onSelectedRowsChanged();
 		if (onSelectedRowsChanged) {
@@ -1294,9 +1299,8 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	/**
-	 * [GLR-5810] Ticks the header checkbox when all rows are selected (a single row always is) and clears it when not. With more rows to load
-	 * it keeps a tick (select all can stop at a maximum) but sets none. O(1): it compares counts and only touches
-	 * the header when the state changes.
+	 * [GLR-5810] Ticks the header checkbox when all rows are selected (a single row always is) and clears it when not, also when
+	 * select all stopped at its maximum. O(1): it compares counts and only touches the header when the state changes.
 	 */
 	private syncHeaderCheckboxWithSelection(): void {
 		if (this.headerCheckClickPending || !this.isGridReady || this.isTableGrouped()) return;
@@ -1309,8 +1313,7 @@ export class DataGrid extends NGGridDirective {
 		const selection = this.__internalCheckboxGroupSelection();
 		const checked = !!selection && selection.some(group => group.colId === colId && group.groupkey === undefined);
 		const selected = foundset.selectedRowIndexes ? foundset.selectedRowIndexes.length : 0;
-		const allLoadedSelected = selected > 0 && selected === foundset.serverSize;
-		const check = allLoadedSelected && (!foundset.hasMoreRows || checked);
+		const check = selected > 0 && selected === foundset.serverSize && !foundset.hasMoreRows;
 		if (check !== checked) {
 			this.setHeaderCheckboxState(colId, check);
 			this.setupHeaderCheckbox();
