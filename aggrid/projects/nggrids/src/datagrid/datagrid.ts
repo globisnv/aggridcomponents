@@ -360,6 +360,7 @@ export class DataGrid extends NGGridDirective {
 
 	// set the true when the grid is ready
 	isGridReady = false;
+	headerCheckClickPending = false;
 
 	isColumnModelChangedBeforeGridReady = false;
 
@@ -547,6 +548,8 @@ export class DataGrid extends NGGridDirective {
 			},
 			rowModelType: 'serverSide',
 			rowGroupPanelShow: 'onlyWhenGrouping', // TODO expose property,
+			// [ECSD-919] a grouped column stays visible, so its floating filter can still be used
+			suppressGroupChangesColumnVisibility: 'suppressHideOnGroup',
 			onGridReady: (event) => {
 				this.onGridReadyBase();
 				this.log.debug('gridReady');
@@ -632,7 +635,7 @@ export class DataGrid extends NGGridDirective {
 					}
 					const _internalInitialColumnState = this.__internalInitialColumnState();
 					if (!_internalInitialColumnState) {
-						const currentColumnState = this._columnState();
+						const currentColumnState = this.withColumnsAutoSizing(this._columnState(), this.initialColumnsAutoSizing);
 						this.__internalInitialColumnState.set(currentColumnState);
 						this._internalInitialColumnStateChange.emit(currentColumnState);
 					}
@@ -656,6 +659,7 @@ export class DataGrid extends NGGridDirective {
 							this.scrollToSelectionEx();
 							if (!this.isTableGrouped()) {
 								this.setupHeaderCheckbox(true);
+								this.syncHeaderCheckboxWithSelection();
 							}
 							this.setupHeaderIconStyleClass();
 							const onReady = this.onReady();
@@ -1276,26 +1280,61 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	private onHeaderCheckClick(colId: any, event: Event): void {
+		// [GLR-5810] the server drops a click while it still handles the previous one, so the box keeps its state
+		if (this.headerCheckClickPending) {
+			event.preventDefault();
+			return;
+		}
+		this.setHeaderCheckboxState(colId, (event.target as any)['checked'] === true);
+		const onSelectedRowsChanged = this.onSelectedRowsChanged();
+		if (onSelectedRowsChanged) {
+			// [GLR-5810] the selection is not synced while the server handles the click, so the box does not flicker
+			this.headerCheckClickPending = true;
+			const done = () => {
+				this.headerCheckClickPending = false;
+				this.syncHeaderCheckboxWithSelection();
+			};
+			const result: any = onSelectedRowsChanged(true, colId, null, (event.target as any)['checked'] === true, this.createJSEvent());
+			if (result && typeof result.then === 'function') {
+				result.then(done, done);
+			} else {
+				done();
+			}
+		}
+	}
+
+	private setHeaderCheckboxState(colId: any, checked: boolean): void {
 		let _internalCheckboxGroupSelection = this.__internalCheckboxGroupSelection();
 		if (!_internalCheckboxGroupSelection) {
 			this.__internalCheckboxGroupSelection.set([]);
 			_internalCheckboxGroupSelection = this.__internalCheckboxGroupSelection();
 		}
 		else _internalCheckboxGroupSelection.length = 0;
-		if ((event.target as any)['checked'] === true) {
+		if (checked) {
 			_internalCheckboxGroupSelection.push({ colId: colId });
-		} else {
-			for (let i = 0; i < _internalCheckboxGroupSelection.length; i++) {
-				if (_internalCheckboxGroupSelection[i].colId === colId && _internalCheckboxGroupSelection[i].groupkey === undefined) {
-					_internalCheckboxGroupSelection.splice(i, 1);
-					break;
-				}
-			}
 		}
 		this._internalCheckboxGroupSelectionChange.emit(_internalCheckboxGroupSelection);
-		const onSelectedRowsChanged = this.onSelectedRowsChanged();
-		if (onSelectedRowsChanged) {
-			onSelectedRowsChanged(true, colId, null, (event.target as any)['checked'] === true, this.createJSEvent());
+	}
+
+	/**
+	 * [GLR-5810] Ticks the header checkbox when all rows are selected (a single row always is) and clears it when not, also when
+	 * select all stopped at its maximum. O(1): it compares counts and only touches the header when the state changes.
+	 */
+	private syncHeaderCheckboxWithSelection(): void {
+		if (this.headerCheckClickPending || !this.isGridReady || this.isTableGrouped()) return;
+		const columns = this.columns();
+		const foundset = this.myFoundset();
+		if (!columns || !foundset) return;
+		const index = columns.findIndex(column => column.headerCheckbox);
+		if (index === -1) return;
+		const colId = columns[index].id || this.getColumnID(columns[index], index);
+		const selection = this.__internalCheckboxGroupSelection();
+		const checked = !!selection && selection.some(group => group.colId === colId && group.groupkey === undefined);
+		const selected = foundset.selectedRowIndexes ? foundset.selectedRowIndexes.length : 0;
+		const check = selected > 0 && selected === foundset.serverSize && !foundset.hasMoreRows;
+		if (check !== checked) {
+			this.setHeaderCheckboxState(colId, check);
+			this.setupHeaderCheckbox();
 		}
 	}
 
@@ -1449,6 +1488,7 @@ export class DataGrid extends NGGridDirective {
 						if (this.removeChangeListenerFunction) this.removeChangeListenerFunction();
 						this.removeChangeListenerFunction = myFoundset.addChangeListener((ch) => {
 							this.changeListener(ch);
+							this.syncHeaderCheckboxWithSelection();
 						});
 						break;
 					case 'columns':
@@ -1500,6 +1540,7 @@ export class DataGrid extends NGGridDirective {
 									this._columnState.set(initialState);
 								}
 								this.restoreColumnsState();
+								this.autoSizeAsOnGridReady(initialState);
 							}
 						}
 						break;
@@ -1765,6 +1806,46 @@ export class DataGrid extends NGGridDirective {
 		return value;
 	}
 
+
+	/**
+	 * [GLR-7521] The initial state is stored at grid ready, before the one-time auto-size on the first rows, and the grid
+	 * sets its columnsAutoSizing to NONE after it. The initial state keeps the auto sizing it started with, so a restore
+	 * of that state sizes the columns the same way.
+	 *
+	 * @param columnState the column state JSON
+	 * @param columnsAutoSizing the auto sizing the grid starts with
+	 */
+	withColumnsAutoSizing(columnState: string, columnsAutoSizing: string): string {
+		if (!columnState) return columnState;
+		try {
+			const columnStateJSON = JSON.parse(columnState);
+			columnStateJSON.columnsAutoSizing = columnsAutoSizing === undefined ? null : columnsAutoSizing;
+			return JSON.stringify(columnStateJSON);
+		} catch (e) {
+			return columnState;
+		}
+	}
+
+	/**
+	 * [GLR-7521] After a restore of the initial state, the columns get the auto-size of grid ready again; rows still
+	 * loading are measured when the first row with data is rendered.
+	 *
+	 * @param initialState the initial column state JSON, as withColumnsAutoSizing made it
+	 */
+	autoSizeAsOnGridReady(initialState: string) {
+		let columnStateJSON = null;
+		try {
+			columnStateJSON = initialState ? JSON.parse(initialState) : null;
+		} catch (e) {
+			return;
+		}
+		if (!columnStateJSON || !('columnsAutoSizing' in columnStateJSON) || columnStateJSON.columnsAutoSizing === 'NONE') return;
+		this._columnsAutoSizing.set(columnStateJSON.columnsAutoSizing);
+		this.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.GRID_READY);
+		if (this.autoSizeOnFirstData) {
+			this.columnsToFitAfterRowsRendered = true;
+		}
+	}
 
 	autoSizeColumns(skipHeader: boolean) {
 		const noFlexColumns = [];
@@ -2835,7 +2916,8 @@ export class DataGrid extends NGGridDirective {
 		let returnValueFormatted = false;
 		let checkboxEl = null;
 
-		if (col && col.editType === 'CHECKBOX' && !params.node.group) {
+		// [ECSD-919] a group of a checkbox column shows the checkbox too, the blank group stays empty
+		if (col && col.editType === 'CHECKBOX' && (!params.node.group || (value != null && value !== NULL_VALUE && value !== ''))) {
 			checkboxEl = this.doc.createElement('i');
 			checkboxEl.className = this.getIconCheckboxEditor(this.isInFindMode() && value === '' ? null : this.getCheckboxEditorBooleanValue(value));
 		} else {
@@ -3626,7 +3708,11 @@ export class DataGrid extends NGGridDirective {
 
 		const agGrid = this.agGrid();
 		const rows = agGrid && agGrid.api ? agGrid.api.getSelectedRows() : null;
-		return rows && rows.length > 0 ? this.getValuelistEx(rows[0], params.column.getColId()) : null;
+		if (rows && rows.length > 0) return this.getValuelistEx(rows[0], params.column.getColId());
+		// [ECSD-919] grouping deselects all rows: use the valuelist of the first row, as getValuelistEx does without a row
+		// [GLO-2399] only while the valuelist matches the loaded rows: filterList on the valuelist of a row that is gone throws in Servoy's viewport
+		const foundsetRows = this.myFoundset()?.viewPort?.rows;
+		return column && column.valuelist && column.valuelist.length > 0 && foundsetRows && column.valuelist.length === foundsetRows.length ? column.valuelist[0] : null;
 	}
 
 	/**
@@ -4567,10 +4653,23 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	onMultipleSelectionChangedEx(e?: SelectionChangedEvent) {
-		if (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
+		// [GLR-5810] go on until an entry sends a selection request: one that sends none would leave the entries behind it,
+		// the user's clicks among them, waiting for the next selection change (a long shift range queued 164)
+		while (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
 			const queued = this.multipleSelectionEvents.shift()!;
+			// an entry without user intent only re-syncs the rows with the foundset, the last one of a run does that
+			if (this.multipleSelectionEvents.length && !this.hasSelectionIntent(queued.selectionEvent, queued.source)) {
+				continue;
+			}
 			this.onSelectionChangedEx(queued.selectionEvent, e!, queued.source);
 		}
+	}
+
+	/**
+	 * [GLR-5810] Whether a selection change may rebuild the foundset selection: a user click or key, or a select all of ag grid.
+	 */
+	hasSelectionIntent(selectionEvent: any, source: string | undefined): boolean {
+		return (!!selectionEvent || this.isSelectAllSource(source)) && this.isUserSelectionSource(source);
 	}
 
 	/**
@@ -4690,7 +4789,7 @@ export class DataGrid extends NGGridDirective {
 		// [JBA - PSA-3769] only a change with user intent may rebuild the foundset selection, ag grid
 		// bookkeeping falls through to selectedRowIndexesChanged() below which re-syncs the nodes
 		const selectionSource = source !== undefined ? source : agGridSelectionEvent?.source;
-		if ((selectionEvent || this.isSelectAllSource(selectionSource)) && this.isUserSelectionSource(selectionSource)) {
+		if (this.hasSelectionIntent(selectionEvent, selectionSource)) {
 			let foundsetIndexes: any;
 			// [JBA - PSA-3769] derive the new selection from the foundset selection, which is complete, plus
 			// what the user did. Reading it back from the row nodes would drop every selected record that
@@ -4798,6 +4897,7 @@ export class DataGrid extends NGGridDirective {
 						if (this.scrollToSelectionWhenSelectionReady) {
 							this.scrollToSelection();
 						}
+						this.syncHeaderCheckboxWithSelection();
 						// Trigger event on selection change
 						const onSelectedRowsChanged = this.onSelectedRowsChanged();
 						if (onSelectedRowsChanged) {
@@ -4986,12 +5086,9 @@ export class DataGrid extends NGGridDirective {
 		this.log.debug(event);
 
 		// store in columns the change
-		// [GLR-7492] a grouping set through the API (a restored column state) keeps the filter restored with it
-		const keepFilter = event?.source === 'api';
+		// [ECSD-919] grouping keeps the header filters: the groups are built from the filtered rows
 		if (rowGroupCols.length === 0) {
 			if (this.isGroupView) {
-				// clear filter
-				if (!keepFilter) this.agGrid()!.api.setFilterModel(null);
 				this.agGrid()!.api.deselectAll();
 			}
 			this.isGroupView = false;
@@ -5013,8 +5110,6 @@ export class DataGrid extends NGGridDirective {
 
 		} else {
 			if (!this.isGroupView) {
-				// clear filter
-				if (!keepFilter) this.agGrid()!.api.setFilterModel(null);
 				this.agGrid()!.api.deselectAll();
 			}
 			this.isGroupView = true;
@@ -6712,6 +6807,8 @@ class GroupManager {
 
 	foundsetRefGetterQueue: any[] = [];
 	foundsetRefGetterPendingPromise = false;
+	// the filter model the cached group foundsets were made with
+	cacheFilterModel: any = null;
 
 	constructor(public dataGrid: DataGrid) {
 		this.hashTree = new GroupHashCache(this.dataGrid);
@@ -6760,6 +6857,11 @@ class GroupManager {
 		const item = this.foundsetRefGetterQueue.shift();
 		if (!item) {
 			return false;
+		}
+		// [ECSD-919] the filter changed while the group query of the old filter was running: don't reuse its groups
+		if (this.cacheFilterModel !== this.dataGrid.filterModel) {
+			this.hashTree.removeCachedFoundsetAtLevel(0);
+			this.cacheFilterModel = this.dataGrid.filterModel;
 		}
 		try {
 			this.foundsetRefGetterPendingPromise = true;

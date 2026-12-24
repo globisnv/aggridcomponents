@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, WritableSignal, computed, inject, signal, viewChild } from '@angular/core';
 import { ServoyPublicService } from '@servoy/public';
-import type { I18NListener } from '@servoy/public';
 import type { IAfterGuiAttachedParams } from 'ag-grid-community';
 import { FilterDirective } from '../filter';
+import { GlobisFilterTranslations } from './filtertranslations';
 import { getPopupBodyMaxHeight } from './popupheight';
 
 let filterCount = 0;
@@ -107,7 +107,7 @@ class TextCondition {
 })
 export class GlobisTextFilter extends FilterDirective implements OnDestroy {
     private readonly servoy = inject(ServoyPublicService);
-    private i18nListener: I18NListener | null = null;
+    private readonly messages = inject(GlobisFilterTranslations).get(this.servoy, Object.values(LIST_LABELS).map((label) => label.key));
     private debounceTimer: ReturnType<typeof setTimeout> | undefined;
     private hidePopup: (() => void) | undefined;
 
@@ -120,7 +120,17 @@ export class GlobisTextFilter extends FilterDirective implements OnDestroy {
     operators = TEXT_OPERATORS;
     // the operator of the floating filter: what typing there filters on
     defaultOperator = 'contains';
-    readonly labels = signal<Record<string, string>>({});
+    // the labels of AG Grid, with the list operators translated once their i18n messages arrive
+    private readonly baseLabels = signal<Record<string, string>>({});
+    readonly labels = computed(() => {
+        const labels = { ...this.baseLabels() };
+        for (const operator of Object.keys(LIST_LABELS)) {
+            const text = this.messages()[LIST_LABELS[operator].key];
+            // the labels of the extended filter builder start in lower case
+            if (text) labels[operator] = text.charAt(0).toUpperCase() + text.slice(1);
+        }
+        return labels;
+    });
 
     readonly conditions = [new TextCondition('contains'), new TextCondition('contains')];
     readonly join = signal<'AND' | 'OR'>('AND');
@@ -150,16 +160,7 @@ export class GlobisTextFilter extends FilterDirective implements OnDestroy {
         for (const operator of Object.keys(LIST_LABELS)) {
             labels[operator] = LIST_LABELS[operator].text;
         }
-        this.labels.set(labels);
-        this.i18nListener = this.servoy.listenForI18NMessages(...Object.values(LIST_LABELS).map((label) => label.key)).messages((messages) => {
-            const translated = { ...this.labels() };
-            for (const operator of Object.keys(LIST_LABELS)) {
-                const text = messages.get(LIST_LABELS[operator].key);
-                // the labels of the extended filter builder start in lower case
-                if (text) translated[operator] = text.charAt(0).toUpperCase() + text.slice(1);
-            }
-            this.labels.set(translated);
-        });
+        this.baseLabels.set(labels);
     }
 
     // the delay of filtering while typing, debounceMs of the filterParams like the AG Grid filters
@@ -418,6 +419,5 @@ export class GlobisTextFilter extends FilterDirective implements OnDestroy {
 
     ngOnDestroy() {
         clearTimeout(this.debounceTimer);
-        this.i18nListener?.destroy();
     }
 }

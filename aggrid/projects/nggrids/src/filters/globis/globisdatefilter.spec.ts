@@ -63,16 +63,17 @@ function pressEnter(input: HTMLInputElement) {
 }
 
 describe('GlobisDateFilter (GLR-7459)', () => {
-    let messages: Map<string, string>;
+    let listenForI18NMessages: any;
+    // sends i18n messages to the filters, as Servoy does when they arrive or the locale changes
+    let sendMessages: (messages: Map<string, string>) => void;
 
     beforeEach(() => {
         TestBed.configureTestingModule({ imports: [ServoyPublicTestingModule] });
-        messages = new Map();
         const listener = { messages: (callback: (m: Map<string, string>) => void) => {
-            callback(messages);
+            sendMessages = callback;
             return listener;
         }, destroy: vi.fn() };
-        vi.spyOn(TestBed.inject(ServoyPublicService), 'listenForI18NMessages').mockReturnValue(listener);
+        listenForI18NMessages = vi.spyOn(TestBed.inject(ServoyPublicService), 'listenForI18NMessages').mockReturnValue(listener);
     });
 
     describe('popup', () => {
@@ -174,12 +175,22 @@ describe('GlobisDateFilter (GLR-7459)', () => {
         });
 
         it('uses the labels of the extended filter builder', () => {
-            messages.set('globis.label.extended_filter_builder$operator_this_week', 'deze week');
-            const translated = createFilter(popupParams(createGrid()));
+            sendMessages(new Map([['globis.label.extended_filter_builder$operator_this_week', 'deze week']]));
+            fixture.detectChanges();
 
-            const options = Array.from(translated.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>);
+            const options = Array.from(fixture.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>);
             expect(options.find((option) => option.value === 'thisWeek')!.textContent.trim()).toBe('Deze week');
             expect(options.find((option) => option.value === 'today')!.textContent.trim()).toBe('Today');
+        });
+
+        it('asks the labels once for all filters of the client', () => {
+            const second = createFilter(popupParams(createGrid()));
+            sendMessages(new Map([['globis.label.extended_filter_builder$operator_this_week', 'deze week']]));
+            second.detectChanges();
+
+            expect(listenForI18NMessages).toHaveBeenCalledTimes(1);
+            const options = Array.from(second.nativeElement.querySelectorAll('option') as NodeListOf<HTMLOptionElement>);
+            expect(options.find((option) => option.value === 'thisWeek')!.textContent.trim()).toBe('Deze week');
         });
     });
 
