@@ -360,6 +360,7 @@ export class DataGrid extends NGGridDirective {
 
 	// set the true when the grid is ready
 	isGridReady = false;
+	headerCheckClickPending = false;
 
 	isColumnModelChangedBeforeGridReady = false;
 
@@ -657,6 +658,7 @@ export class DataGrid extends NGGridDirective {
 							this.scrollToSelectionEx();
 							if (!this.isTableGrouped()) {
 								this.setupHeaderCheckbox(true);
+								this.syncHeaderCheckboxWithSelection();
 							}
 							const onReady = this.onReady();
 							if (onReady) {
@@ -1260,26 +1262,61 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	private onHeaderCheckClick(colId: any, event: Event): void {
+		// [GLR-5810] the server drops a click while it still handles the previous one, so the box keeps its state
+		if (this.headerCheckClickPending) {
+			event.preventDefault();
+			return;
+		}
+		this.setHeaderCheckboxState(colId, (event.target as any)['checked'] === true);
+		const onSelectedRowsChanged = this.onSelectedRowsChanged();
+		if (onSelectedRowsChanged) {
+			// [GLR-5810] the selection is not synced while the server handles the click, so the box does not flicker
+			this.headerCheckClickPending = true;
+			const done = () => {
+				this.headerCheckClickPending = false;
+				this.syncHeaderCheckboxWithSelection();
+			};
+			const result: any = onSelectedRowsChanged(true, colId, null, (event.target as any)['checked'] === true, this.createJSEvent());
+			if (result && typeof result.then === 'function') {
+				result.then(done, done);
+			} else {
+				done();
+			}
+		}
+	}
+
+	private setHeaderCheckboxState(colId: any, checked: boolean): void {
 		let _internalCheckboxGroupSelection = this.__internalCheckboxGroupSelection();
 		if (!_internalCheckboxGroupSelection) {
 			this.__internalCheckboxGroupSelection.set([]);
 			_internalCheckboxGroupSelection = this.__internalCheckboxGroupSelection();
 		}
 		else _internalCheckboxGroupSelection.length = 0;
-		if ((event.target as any)['checked'] === true) {
+		if (checked) {
 			_internalCheckboxGroupSelection.push({ colId: colId });
-		} else {
-			for (let i = 0; i < _internalCheckboxGroupSelection.length; i++) {
-				if (_internalCheckboxGroupSelection[i].colId === colId && _internalCheckboxGroupSelection[i].groupkey === undefined) {
-					_internalCheckboxGroupSelection.splice(i, 1);
-					break;
-				}
-			}
 		}
 		this._internalCheckboxGroupSelectionChange.emit(_internalCheckboxGroupSelection);
-		const onSelectedRowsChanged = this.onSelectedRowsChanged();
-		if (onSelectedRowsChanged) {
-			onSelectedRowsChanged(true, colId, null, (event.target as any)['checked'] === true, this.createJSEvent());
+	}
+
+	/**
+	 * [GLR-5810] Ticks the header checkbox when all rows are selected (a single row always is) and clears it when not, also when
+	 * select all stopped at its maximum. O(1): it compares counts and only touches the header when the state changes.
+	 */
+	private syncHeaderCheckboxWithSelection(): void {
+		if (this.headerCheckClickPending || !this.isGridReady || this.isTableGrouped()) return;
+		const columns = this.columns();
+		const foundset = this.myFoundset();
+		if (!columns || !foundset) return;
+		const index = columns.findIndex(column => column.headerCheckbox);
+		if (index === -1) return;
+		const colId = columns[index].id || this.getColumnID(columns[index], index);
+		const selection = this.__internalCheckboxGroupSelection();
+		const checked = !!selection && selection.some(group => group.colId === colId && group.groupkey === undefined);
+		const selected = foundset.selectedRowIndexes ? foundset.selectedRowIndexes.length : 0;
+		const check = selected > 0 && selected === foundset.serverSize && !foundset.hasMoreRows;
+		if (check !== checked) {
+			this.setHeaderCheckboxState(colId, check);
+			this.setupHeaderCheckbox();
 		}
 	}
 
@@ -1433,6 +1470,7 @@ export class DataGrid extends NGGridDirective {
 						if (this.removeChangeListenerFunction) this.removeChangeListenerFunction();
 						this.removeChangeListenerFunction = myFoundset.addChangeListener((ch) => {
 							this.changeListener(ch);
+							this.syncHeaderCheckboxWithSelection();
 						});
 						break;
 					case 'columns':
@@ -4521,10 +4559,23 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	onMultipleSelectionChangedEx(e?: SelectionChangedEvent) {
-		if (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
+		// [GLR-5810] go on until an entry sends a selection request: one that sends none would leave the entries behind it,
+		// the user's clicks among them, waiting for the next selection change (a long shift range queued 164)
+		while (!this.requestSelectionPromises.length && this.multipleSelectionEvents.length) {
 			const queued = this.multipleSelectionEvents.shift()!;
+			// an entry without user intent only re-syncs the rows with the foundset, the last one of a run does that
+			if (this.multipleSelectionEvents.length && !this.hasSelectionIntent(queued.selectionEvent, queued.source)) {
+				continue;
+			}
 			this.onSelectionChangedEx(queued.selectionEvent, e!, queued.source);
 		}
+	}
+
+	/**
+	 * [GLR-5810] Whether a selection change may rebuild the foundset selection: a user click or key, or a select all of ag grid.
+	 */
+	hasSelectionIntent(selectionEvent: any, source: string | undefined): boolean {
+		return (!!selectionEvent || this.isSelectAllSource(source)) && this.isUserSelectionSource(source);
 	}
 
 	/**
@@ -4644,7 +4695,7 @@ export class DataGrid extends NGGridDirective {
 		// [JBA - PSA-3769] only a change with user intent may rebuild the foundset selection, ag grid
 		// bookkeeping falls through to selectedRowIndexesChanged() below which re-syncs the nodes
 		const selectionSource = source !== undefined ? source : agGridSelectionEvent?.source;
-		if ((selectionEvent || this.isSelectAllSource(selectionSource)) && this.isUserSelectionSource(selectionSource)) {
+		if (this.hasSelectionIntent(selectionEvent, selectionSource)) {
 			let foundsetIndexes: any;
 			// [JBA - PSA-3769] derive the new selection from the foundset selection, which is complete, plus
 			// what the user did. Reading it back from the row nodes would drop every selected record that
@@ -4747,6 +4798,7 @@ export class DataGrid extends NGGridDirective {
 						if (this.scrollToSelectionWhenSelectionReady) {
 							this.scrollToSelection();
 						}
+						this.syncHeaderCheckboxWithSelection();
 						// Trigger event on selection change
 						const onSelectedRowsChanged = this.onSelectedRowsChanged();
 						if (onSelectedRowsChanged) {
