@@ -536,6 +536,83 @@ describe('DataGrid - onSortChanged source guard (SVY-21291)', () => {
     });
 });
 
+describe('DataGrid - restoreColumnsState multi-column sort priority (SVY-21644)', () => {
+    let component: DataGrid;
+    let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
+    let appliedColumnState: any[];
+
+    function makeColumn(overrides: Record<string, any> = {}): DataGridColumn {
+        return {
+            id: 'col_' + Math.random().toString(36).slice(2, 8),
+            ...overrides
+        } as unknown as DataGridColumn;
+    }
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        fixture.componentRef.setInput('columns', [
+            makeColumn({ id: 'data' }),
+            makeColumn({ id: 'id' })
+        ]);
+
+        appliedColumnState = [];
+        // stub the AG Grid api signal; restoreColumnsState/applySortModel only need applyColumnState and friends
+        (component as any).agGrid = () => ({
+            api: {
+                applyColumnState: (params: any) => {
+                    appliedColumnState = params.state;
+                },
+                setRowGroupColumns: () => { /* no-op */ },
+                setFilterModel: () => { /* no-op */ }
+            }
+        });
+    });
+
+    function sortEntryFor(colId: string): any {
+        return appliedColumnState.find(s => s.colId === colId);
+    }
+
+    it('keeps the saved sort priority when the sortIndex order differs from the columnState column order', () => {
+        // column "id" appears first in columnState but was sorted *second* (sortIndex 1);
+        // column "data" appears second but was sorted *first* (sortIndex 0)
+        const savedState = {
+            columnState: [
+                { colId: 'id', sort: 'desc', sortIndex: 1 },
+                { colId: 'data', sort: 'desc', sortIndex: 0 }
+            ]
+        };
+        (component as any)._columnState.set(JSON.stringify(savedState));
+
+        component.restoreColumnsState({ columns: true, filter: false, sort: true });
+
+        expect(sortEntryFor('data').sortIndex).toBe(0);
+        expect(sortEntryFor('id').sortIndex).toBe(1);
+    });
+
+    it('preserves sort priority already matching columnState order', () => {
+        const savedState = {
+            columnState: [
+                { colId: 'data', sort: 'desc', sortIndex: 0 },
+                { colId: 'id', sort: 'desc', sortIndex: 1 }
+            ]
+        };
+        (component as any)._columnState.set(JSON.stringify(savedState));
+
+        component.restoreColumnsState({ columns: true, filter: false, sort: true });
+
+        expect(sortEntryFor('data').sortIndex).toBe(0);
+        expect(sortEntryFor('id').sortIndex).toBe(1);
+    });
+});
+
 describe('DataGrid - headerGroupKeepColumnsTogether -> marryChildren (SVYX-1144)', () => {
     let component: DataGrid;
     let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
@@ -1129,5 +1206,443 @@ describe('DataGrid.scrollToSelectionEx', () => {
 
         expect(() => scrollToSelection()).not.toThrow();
         expect(component.scrollToSelectionWhenSelectionReady).toBe(true);
+    });
+});
+
+describe('DataGrid - headerIconStyleClass survives column hide/show (SVYX-1146)', () => {
+    let component: DataGrid;
+    let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
+
+    function makeColumn(overrides: Record<string, any> = {}): DataGridColumn {
+        return {
+            columnid: 'col_' + Math.random().toString(36).slice(2, 8),
+            ...overrides
+        } as unknown as DataGridColumn;
+    }
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+    });
+
+    describe('hasHeaderIconStyleClassColumn', () => {
+        it('returns false when there are no columns', () => {
+            expect((component as any).hasHeaderIconStyleClassColumn()).toBeFalsy();
+        });
+
+        it('returns false when no column declares headerIconStyleClass', () => {
+            fixture.componentRef.setInput('columns', [makeColumn({ columnid: 'a' })]);
+
+            expect((component as any).hasHeaderIconStyleClassColumn()).toBeFalsy();
+        });
+
+        it('returns true when a column declares headerIconStyleClass', () => {
+            fixture.componentRef.setInput('columns', [
+                makeColumn({ columnid: 'a' }),
+                makeColumn({ columnid: 'b', headerIconStyleClass: 'fa fa-star' })
+            ]);
+
+            expect((component as any).hasHeaderIconStyleClassColumn()).toBeTruthy();
+        });
+    });
+
+    describe('setupHeaderIconStyleClass', () => {
+        let headerEl: HTMLElement;
+        let labelEl: HTMLElement;
+
+        beforeEach(() => {
+            headerEl = document.createElement('div');
+            headerEl.setAttribute('col-id', 'iconCol');
+            labelEl = document.createElement('div');
+            labelEl.setAttribute('class', 'ag-header-cell-label');
+            headerEl.appendChild(labelEl);
+            document.body.appendChild(headerEl);
+            (component as any).doc = document;
+        });
+
+        afterEach(() => {
+            headerEl.remove();
+        });
+
+        it('adds the configured class to the header label element', () => {
+            fixture.componentRef.setInput('columns', [
+                makeColumn({ columnid: 'iconCol', id: 'iconCol', headerIconStyleClass: 'fa fa-star' })
+            ]);
+
+            (component as any).setupHeaderIconStyleClass();
+
+            expect(labelEl.getAttribute('class')).toBe('ag-header-cell-label fa fa-star');
+        });
+
+        it('re-applies the class after the header DOM element is recreated (simulating hide/show)', () => {
+            fixture.componentRef.setInput('columns', [
+                makeColumn({ columnid: 'iconCol', id: 'iconCol', headerIconStyleClass: 'fa fa-star' })
+            ]);
+
+            (component as any).setupHeaderIconStyleClass();
+            expect(labelEl.getAttribute('class')).toBe('ag-header-cell-label fa fa-star');
+
+            // simulate ag-Grid tearing down and recreating the header cell
+            // (e.g. column hidden then shown again, or scrolled back into the virtualised viewport)
+            headerEl.remove();
+            headerEl = document.createElement('div');
+            headerEl.setAttribute('col-id', 'iconCol');
+            labelEl = document.createElement('div');
+            labelEl.setAttribute('class', 'ag-header-cell-label');
+            headerEl.appendChild(labelEl);
+            document.body.appendChild(headerEl);
+
+            expect(labelEl.getAttribute('class')).toBe('ag-header-cell-label');
+
+            (component as any).setupHeaderIconStyleClass();
+
+            expect(labelEl.getAttribute('class')).toBe('ag-header-cell-label fa fa-star');
+        });
+
+        it('does nothing when no column declares headerIconStyleClass', () => {
+            fixture.componentRef.setInput('columns', [makeColumn({ columnid: 'iconCol', id: 'iconCol' })]);
+
+            expect(() => (component as any).setupHeaderIconStyleClass()).not.toThrow();
+            expect(labelEl.getAttribute('class')).toBe('ag-header-cell-label');
+        });
+    });
+
+    describe('suppressColumnVirtualisation', () => {
+        it('is enabled when a column declares headerIconStyleClass', () => {
+            fixture.componentRef.setInput('columns', [
+                makeColumn({ columnid: 'a', headerIconStyleClass: 'fa fa-star' })
+            ]);
+            fixture.componentRef.setInput('myFoundset', { multiSelect: false, viewPort: { size: 0 }, addChangeListener: () => undefined } as any);
+
+            component.ngOnInit();
+
+            expect(component.agGridOptions.suppressColumnVirtualisation).toBeTruthy();
+        });
+
+        it('is disabled when no column declares headerIconStyleClass or headerCheckbox', () => {
+            fixture.componentRef.setInput('columns', [makeColumn({ columnid: 'a' })]);
+            fixture.componentRef.setInput('myFoundset', { multiSelect: false, viewPort: { size: 0 }, addChangeListener: () => undefined } as any);
+
+            component.ngOnInit();
+
+            expect(component.agGridOptions.suppressColumnVirtualisation).toBeFalsy();
+        });
+    });
+});
+
+describe('DataGrid - foundset multiSelect change re-applies the selection (SVY-21681)', () => {
+    let component: DataGrid;
+    let setGridOptionSpy: ReturnType<typeof vi.fn>;
+    let selectedRowIndexesChangedSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        const fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        fixture.componentRef.setInput('myFoundset', { multiSelect: true, viewPort: { size: 0 }, addChangeListener: () => undefined } as any);
+        component.ngOnInit();
+
+        setGridOptionSpy = vi.fn();
+        // any other api call (e.g. from the async onGridReady of the rendered grid) is a no-op
+        const fakeApi = new Proxy({ setGridOption: setGridOptionSpy } as Record<string, any>, {
+            get: (target, prop: string) => (prop in target ? target[prop] : vi.fn())
+        });
+        (component as any).agGrid = () => ({ api: fakeApi });
+        vi.spyOn(component, 'isTableGrouped').mockReturnValue(false);
+        selectedRowIndexesChangedSpy = vi.spyOn(component, 'selectedRowIndexesChanged').mockReturnValue(false);
+    });
+
+    it('switches ag-grid to singleRow and re-applies the foundset selection', () => {
+        component.isRootFoundsetLoaded = true;
+
+        component.changeListener({ multiSelectChanged: { oldValue: true, newValue: false } } as any);
+
+        expect((component.agGridOptions.rowSelection as any)['mode']).toBe('singleRow');
+        expect(setGridOptionSpy).toHaveBeenCalledWith('rowSelection', component.agGridOptions.rowSelection);
+        expect(selectedRowIndexesChangedSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('switches ag-grid to multiRow and re-applies the foundset selection', () => {
+        component.isRootFoundsetLoaded = true;
+
+        component.changeListener({ multiSelectChanged: { oldValue: false, newValue: true } } as any);
+
+        expect((component.agGridOptions.rowSelection as any)['mode']).toBe('multiRow');
+        expect(selectedRowIndexesChangedSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a stale user selection event so it is not replayed for the selection reset', () => {
+        component.isRootFoundsetLoaded = true;
+        component.selectionEvent = { type: 'click', event: { ctrlKey: true, shiftKey: false }, rowIndex: 3 };
+
+        component.changeListener({ multiSelectChanged: { oldValue: true, newValue: false } } as any);
+
+        expect(component.selectionEvent).toBeNull();
+    });
+
+    it('does not touch the selection while the root foundset is not loaded yet', () => {
+        component.isRootFoundsetLoaded = false;
+
+        component.changeListener({ multiSelectChanged: { oldValue: true, newValue: false } } as any);
+
+        expect(selectedRowIndexesChangedSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('DataGrid - queued multi select clicks (SVY-21919)', () => {
+    let component: DataGrid;
+    let requestSelectionUpdateSpy: any;
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        const fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+        requestSelectionUpdateSpy = vi.fn().mockReturnValue(new Promise(() => { /* pending server round trip */ }));
+        component.foundset = { foundset: { multiSelect: true, selectedRowIndexes: [0], requestSelectionUpdate: requestSelectionUpdateSpy } } as any;
+        component.agGridOptions = { rowSelection: { mode: 'multiRow' } } as any;
+        // a request is in flight, so queued events are not processed yet
+        component.requestSelectionPromises.push(Promise.resolve());
+    });
+
+    it('a plain click supersedes queued shift/ctrl clicks', () => {
+        const shiftClick = { type: 'click', event: { ctrlKey: false, shiftKey: true }, rowIndex: 3 };
+        const ctrlClick = { type: 'click', event: { ctrlKey: true, shiftKey: false }, rowIndex: 4 };
+        const plainClick = { type: 'click', event: { ctrlKey: false, shiftKey: false }, rowIndex: 5 };
+
+        component.selectionEvent = shiftClick;
+        component.onSelectionChanged({} as any);
+        component.selectionEvent = ctrlClick;
+        component.onSelectionChanged({} as any);
+        component.selectionEvent = plainClick;
+        component.onSelectionChanged({} as any);
+
+        // [JBA - PSA-3769] the queue keeps the user event together with its ag grid source
+        expect(component.multipleSelectionEvents.map(queued => queued.selectionEvent)).toEqual([plainClick]);
+    });
+
+    it('keeps queued shift clicks when a later click is also modified', () => {
+        const shiftClick = { type: 'click', event: { ctrlKey: false, shiftKey: true }, rowIndex: 3 };
+        const ctrlClick = { type: 'click', event: { ctrlKey: true, shiftKey: false }, rowIndex: 5 };
+
+        component.selectionEvent = shiftClick;
+        component.onSelectionChanged({} as any);
+        component.selectionEvent = ctrlClick;
+        component.onSelectionChanged({} as any);
+
+        expect(component.multipleSelectionEvents.map(queued => queued.selectionEvent)).toEqual([shiftClick, ctrlClick]);
+    });
+
+    it('does not queue copies of the latest click while a shift range is applied', () => {
+        component.requestSelectionPromises.length = 0;
+        const shiftClick = { type: 'click', event: { ctrlKey: false, shiftKey: true }, rowIndex: 3 };
+        const laterPlainClick = { type: 'click', event: { ctrlKey: false, shiftKey: false }, rowIndex: 5 };
+        vi.spyOn(component, 'isTableGrouped').mockReturnValue(false);
+        vi.spyOn(component, 'selectedRowIndexesChanged').mockReturnValue(false);
+        const nodes = [0, 1, 2, 3].map(rowIndex => ({
+            rowIndex, isSelected: () => false,
+            // ag-grid reports a selectionChanged per node while the later click is the current selectionEvent
+            setSelected: () => component.onSelectionChanged({} as any)
+        }));
+        const api = new Proxy({ forEachNode: (cb: any) => nodes.forEach(cb) } as Record<string, any>, { get: (t, p: string) => (p in t ? t[p] : () => undefined) });
+        (component as any).agGrid = () => ({ api });
+
+        component.selectionEvent = laterPlainClick;
+        component.onSelectionChangedEx(shiftClick, {} as any);
+
+        // none of the setSelected-triggered events queued the later click
+        expect(component.multipleSelectionEvents.filter(queued => queued.selectionEvent === laterPlainClick).length).toBe(0);
+        expect(component.selectionEvent).toBe(laterPlainClick);
+    });
+});
+
+describe('DataGrid - updateFoundsetRecord when onColumnDataChange returns false (SVY-21963)', () => {
+    let component: DataGrid;
+    let api: Record<string, ReturnType<typeof vi.fn>>;
+    let node: any;
+    let params: any;
+    let currentValue: unknown;
+    let editingCells: any[];
+
+    // the stub api intentionally has NO getValue: the removed AG Grid API must not be called
+    async function runUpdate(columnDataChangeResult: unknown) {
+        const result = Promise.resolve(columnDataChangeResult);
+        fixture.componentRef.setInput('onColumnDataChange', () => result);
+        component.updateFoundsetRecord(params);
+        await result;
+        await Promise.resolve();
+    }
+
+    let fixture: ReturnType<typeof TestBed.createComponent<DataGrid>>;
+
+    beforeEach(async () => {
+        await TestBed.configureTestingModule({
+            imports: [ServoyPublicTestingModule, FormsModule, AgGridModule, DataGrid],
+            schemas: [NO_ERRORS_SCHEMA],
+            teardown: { destroyAfterEach: false }
+        }).compileComponents();
+
+        fixture = TestBed.createComponent(DataGrid);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('servoyApi', new ServoyApiTesting() as any);
+
+        currentValue = 'old';
+        editingCells = [];
+        node = { rowIndex: 2, setSelected: vi.fn() };
+        api = {
+            getCellValue: vi.fn(() => currentValue),
+            getEditingCells: vi.fn(() => editingCells),
+            stopEditing: vi.fn(),
+            startEditingCell: vi.fn(),
+            forEachNode: vi.fn()
+        };
+        // other api calls (from the grid lifecycle of the rendered fixture) are no-ops,
+        // except the removed getValue, which stays undefined so calling it throws a TypeError
+        const safeApi = new Proxy(api, {
+            get: (target, prop: string) => (prop in target ? target[prop] : prop === 'getValue' ? undefined : () => undefined)
+        });
+        Object.defineProperty(component, 'agGrid', { value: () => ({ api: safeApi }), configurable: true });
+
+        const foundsetManager = { isRoot: true, foundset: { viewPort: { startIndex: 0 } }, getRowIndex: () => 2 };
+        vi.spyOn(component, 'getFoundsetManagerByFoundsetUUID').mockReturnValue(foundsetManager as any);
+        vi.spyOn(component, 'getColumn').mockReturnValue({ dataprovider: { idForFoundset: 'x' } } as any);
+        vi.spyOn(component, 'getColumnIndex').mockReturnValue(0);
+        vi.spyOn(component, 'getFoundsetIndexFromEvent').mockReturnValue(2);
+        vi.spyOn(component, 'getRecord').mockReturnValue({} as any);
+        vi.spyOn(component, 'createJSEvent').mockReturnValue({} as any);
+        vi.spyOn(component, 'setTimeout').mockReturnValue(0 as any);
+        (component.servoyApi as any).apply = vi.fn();
+        component.isRenderedAndSelectionReady = true;
+
+        params = {
+            context: { componentParent: component },
+            node,
+            column: { colId: 'colA' },
+            colDef: { field: 'colA' },
+            data: { _svyFoundsetUUID: 'u' },
+            oldValue: 'old',
+            newValue: 'new'
+        };
+    });
+
+    it('reads the current cell value with getCellValue({colKey, rowNode}) without throwing', async () => {
+        await runUpdate(false);
+
+        expect(api.getCellValue).toHaveBeenCalledWith({ colKey: 'colA', rowNode: node });
+        expect(component.onColumnDataChangePromise).toBeNull();
+    });
+
+    it('resets invalidCellDataIndex when the current value equals oldValue', async () => {
+        currentValue = 'old';
+        component.invalidCellDataIndex = { rowIndex: 2, colKey: 'colA' };
+
+        await runUpdate(false);
+
+        expect(component.invalidCellDataIndex).toEqual({ rowIndex: -1, colKey: '' });
+    });
+
+    it('sets invalidCellDataIndex to the row and column when the current value differs from oldValue', async () => {
+        currentValue = 'new';
+
+        await runUpdate(false);
+
+        expect(component.invalidCellDataIndex).toEqual({ rowIndex: 2, colKey: 'colA' });
+    });
+
+    it('unwraps a realValue/displayValue object before comparing with oldValue', async () => {
+        currentValue = { realValue: 'old', displayValue: 'Old label' };
+        component.invalidCellDataIndex = { rowIndex: 2, colKey: 'colA' };
+
+        await runUpdate(false);
+
+        expect(component.invalidCellDataIndex).toEqual({ rowIndex: -1, colKey: '' });
+    });
+
+    it('sets invalid state when the unwrapped realValue differs from oldValue', async () => {
+        currentValue = { realValue: 'new', displayValue: 'New label' };
+
+        await runUpdate(false);
+
+        expect(component.invalidCellDataIndex).toEqual({ rowIndex: 2, colKey: 'colA' });
+    });
+
+    it('restarts editing on the edited cell when no cell is currently being edited', async () => {
+        editingCells = [];
+
+        await runUpdate(false);
+
+        expect(api.stopEditing).toHaveBeenCalledTimes(1);
+        expect(api.startEditingCell).toHaveBeenCalledWith({ rowIndex: 2, colKey: 'colA' });
+    });
+
+    it('restarts editing when a different column is being edited (uses EditingCellPosition.colId)', async () => {
+        editingCells = [{ rowIndex: 2, colId: 'colB' }];
+
+        await runUpdate(false);
+
+        expect(api.startEditingCell).toHaveBeenCalledWith({ rowIndex: 2, colKey: 'colA' });
+    });
+
+    it('restarts editing when a different row is being edited', async () => {
+        editingCells = [{ rowIndex: 5, colId: 'colA' }];
+
+        await runUpdate(false);
+
+        expect(api.stopEditing).toHaveBeenCalledTimes(1);
+        expect(api.startEditingCell).toHaveBeenCalledWith({ rowIndex: 2, colKey: 'colA' });
+    });
+
+    it('does not restart editing when the edited cell is already the current editing cell', async () => {
+        editingCells = [{ rowIndex: 2, colId: 'colA' }];
+
+        await runUpdate(false);
+
+        expect(api.stopEditing).not.toHaveBeenCalled();
+        expect(api.startEditingCell).not.toHaveBeenCalled();
+    });
+
+    it('does not restart editing when the grid is not rendered and selection ready', async () => {
+        component.isRenderedAndSelectionReady = false;
+
+        await runUpdate(false);
+
+        expect(api.startEditingCell).not.toHaveBeenCalled();
+    });
+
+    it('does not read the cell value and clears the invalid state when the handler resolves true', async () => {
+        component.invalidCellDataIndex = { rowIndex: 2, colKey: 'colA' };
+
+        await runUpdate(true);
+
+        expect(api.getCellValue).not.toHaveBeenCalled();
+        expect(component.invalidCellDataIndex).toEqual({ rowIndex: -1, colKey: '' });
+    });
+
+    it('restores a previous editing cell via its colId when the handler resolves true and editing was lost', async () => {
+        const previous = [{ rowIndex: 2, colId: 'colA' }];
+        let call = 0;
+        api['getEditingCells'].mockImplementation(() => (call++ === 0 ? previous : []));
+
+        await runUpdate(true);
+
+        expect(api.startEditingCell).toHaveBeenCalledWith({ rowIndex: 2, colKey: 'colA' });
     });
 });

@@ -2,7 +2,7 @@
 import { AgGridAngular } from 'ag-grid-angular';
 import { GridOptions } from 'ag-grid-community';
 import { Directive, ElementRef, TemplateRef, input, contentChild, viewChild, signal } from '@angular/core';
-import { Deferred, Format, FormattingService, LoggerService, ServoyBaseComponent, JSEvent, IJSMenu, IJSMenuItem, PopupStateService, SabloTabseq } from '@servoy/public';
+import { Deferred, Format, FormattingService, LoggerService, ServoyBaseComponent, JSEvent, IJSMenu, IJSMenuItem, PopupStateService, SabloTabseq, ServoyPublicService } from '@servoy/public';
 import { Options } from '@eonasdan/tempus-dominus';
 
 export const GRID_EVENT_TYPES = {
@@ -15,6 +15,60 @@ export const GRID_EVENT_TYPES = {
     COLUMN_ROW_GROUP_CHANGED: 'columnRowGroupChange',
     TOOLPANEL_VISIBLE_CHANGE: 'toolPanelVisibleChange'
 };
+
+const MEDIA_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico'];
+
+/**
+ * Escapes a value so it can be put inside a double quoted html attribute. Cell values (and the
+ * urls derived from them) come from the data, a value like 'resources/fs/x" onerror="...".png'
+ * must not be able to break out of the src attribute of the generated <img> tag.
+ */
+export const escapeHtmlAttribute = (value: unknown): string => String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+/**
+ * Returns the <img> tag the grids use to render an image cell, with the url escaped.
+ */
+export const getImageCellTag = (url: unknown): string => '<img class="ag-table-image-cell" src="' + escapeHtmlAttribute(url) + '">';
+
+/**
+ * Group keys of the expanded state are row group values, so they come from the data. These keys
+ * would walk into (and then write on) Object.prototype instead of creating a plain child node.
+ */
+export const isUnsafeObjectKey = (key: unknown): boolean => key === '__proto__' || key === 'constructor' || key === 'prototype';
+
+/**
+ * If the given cell value is a string that references a Servoy media image - either a
+ * 'media:///...' url or an already resolved 'resources/fs/...' url - this returns an
+ * <img> tag that renders it. Returns null for any value that is not an image media string,
+ * so the caller can fall back to the normal (text) rendering.
+ *
+ * This makes a media dataprovider that holds a media string (e.g. a media-typed calculation
+ * or form variable) render as an image in the grid, like the SmartClient table-view did,
+ * without the solution having to wrap it in html (SVY-21452).
+ */
+export const getMediaImageCellTag = (value: any, servoyService: ServoyPublicService): string | null => {
+    if (typeof value !== 'string') return null;
+    if (value.indexOf('media:///') !== 0 && value.indexOf('resources/fs/') !== 0) return null;
+    const pathWithoutQuery = value.split('?')[0].toLowerCase();
+    if (!MEDIA_IMAGE_EXTENSIONS.some(ext => pathWithoutQuery.endsWith(ext))) return null;
+    // a 'resources/fs/...' value is already a resolved download url (e.g. a media-typed db
+    // calculation that the server already translated), only 'media:///...' needs resolving
+    const url = value.indexOf('media:///') === 0 ? servoyService.generateMediaDownloadUrl(value) : value;
+    if (!url) return null;
+    return getImageCellTag(url);
+};
+
+/**
+ * Returns the lowercased dataprovider of a column, or '' when it is not set. Used as column id / field name,
+ * because datasets created by querying in-memory datasets have uppercase column names while the grid works
+ * with lowercase ones (SVY-20337).
+ */
+export const dataproviderToLowerCase = (column: { dataprovider?: string | null }): string => column.dataprovider?.toLowerCase?.() || '';
 
 @Directive()
 export abstract class NGGridDirective extends ServoyBaseComponent<HTMLDivElement> {

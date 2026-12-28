@@ -20,7 +20,7 @@ import { TypeaheadEditor } from '../editors/typeaheadeditor';
 import { isTimeFormat, toHHmm } from '../time-minutes';
 import { RadioFilter } from '../filters/radiofilter';
 import { ValuelistFilter } from '../filters/valuelistfilter';
-import { ColumnsAutoSizingOn, DragTransferData, GRID_EVENT_TYPES, IconConfig, JSDNDEvent, MainMenuItemsConfig, NGGridDirective, ToolPanelConfig } from '../nggrid';
+import { ColumnsAutoSizingOn, DragTransferData, getImageCellTag, getMediaImageCellTag, GRID_EVENT_TYPES, isUnsafeObjectKey, IconConfig, JSDNDEvent, MainMenuItemsConfig, NGGridDirective, ToolPanelConfig } from '../nggrid';
 
 import { BlankLoadingCellRendrer } from './renderers/blankloadingcellrenderer';
 import { DetailFormRenderer } from './detailformrenderer';
@@ -476,14 +476,16 @@ export class DataGrid extends NGGridDirective {
 		const columnDefs = this.getColumnDefs();
 		let maxBlocksInCache = CACHED_CHUNK_BLOCKS;
 
-		// If any column declares `headerCheckbox: true`, force-disable column
-		// virtualisation. The header checkbox is rendered through ag-Grid's
-		// custom header template; if the column is virtualised out of the
-		// horizontal viewport the input element is never created in the DOM
-		// and `setupHeaderCheckbox` cannot find it. Disabling virtualisation
-		// only when a header checkbox is configured keeps the perf impact
-		// scoped to grids that actually need it.
+  		// If any column declares `headerCheckbox: true` or `headerIconStyleClass`,
+		// force-disable column virtualisation. Both features are applied by
+		// patching the header cell DOM directly (custom header template for the
+		// checkbox, manual class injection for the icon); if the column is
+		// virtualised out of the horizontal viewport the element is never
+		// created/kept in the DOM and `setupHeaderCheckbox`/`setupHeaderIconStyleClass`
+		// cannot find it. Disabling virtualisation only when one of these features
+		// is configured keeps the perf impact scoped to grids that actually need it.
 		const hasHeaderCheckboxColumn = this.hasHeaderCheckboxColumn();
+		const hasHeaderIconStyleClassColumn = this.hasHeaderIconStyleClassColumn();
 
 		// if row autoHeight, we need to do a refresh after first time data are displayed, to allow ag grid to re-calculate the heights
 		// if there is 'autoHeight' = true in any column, infinite cache needs to be disabled (ag grid lib requirement)
@@ -544,7 +546,6 @@ export class DataGrid extends NGGridDirective {
 			context: {
 				componentParent: this
 			},
-			debug: false,
 			rowModelType: 'serverSide',
 			rowGroupPanelShow: 'onlyWhenGrouping', // TODO expose property,
 			// [ECSD-919] a grouped column stays visible, so its floating filter can still be used
@@ -660,6 +661,7 @@ export class DataGrid extends NGGridDirective {
 								this.setupHeaderCheckbox(true);
 								this.syncHeaderCheckboxWithSelection();
 							}
+							this.setupHeaderIconStyleClass();
 							const onReady = this.onReady();
 							if (onReady) {
 								onReady(jsEvent);
@@ -730,7 +732,7 @@ export class DataGrid extends NGGridDirective {
 			enableGroupEdit: false,
 			groupDisplayType: this.groupUseEntireRow() ? 'groupRows' : 'multipleColumns',
 
-			suppressColumnVirtualisation: hasHeaderCheckboxColumn,
+			suppressColumnVirtualisation: hasHeaderCheckboxColumn || hasHeaderIconStyleClassColumn,
 			suppressScrollOnNewData: true,
 
 			pivotMode: false,
@@ -937,6 +939,7 @@ export class DataGrid extends NGGridDirective {
 						if (!this.isTableGrouped()) {
 							this.setupHeaderCheckbox(true);
 						}
+						this.setupHeaderIconStyleClass();
 					}
 				}
 			},
@@ -1201,6 +1204,21 @@ export class DataGrid extends NGGridDirective {
 		if (!columns) return false;
 		for (let i = 0; i < columns.length; i++) {
 			if (columns[i].headerCheckbox) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Returns true if any configured column has `headerIconStyleClass` set.
+	 * Used to decide whether to disable column virtualisation so the header
+	 * cell (and the class injected onto its label element) is always
+	 * materialised in the DOM, regardless of horizontal scroll position.
+	 */
+	private hasHeaderIconStyleClassColumn(): boolean {
+		const columns = this.columns();
+		if (!columns) return false;
+		for (let i = 0; i < columns.length; i++) {
+			if (columns[i].headerIconStyleClass) return true;
 		}
 		return false;
 	}
@@ -1502,10 +1520,16 @@ export class DataGrid extends NGGridDirective {
 							if (!columnState && _internalInitialColumnState) {
 								this._columnState.set(_internalInitialColumnState);
 							}
-							this.columnStateChange.emit(columnState);
 							// need to clear it, so the watch can be used, if columnState changes, and we want to apply the same _internalColumnState again
 							this.__internalColumnState.set('_empty');
-							this._internalColumnStateChange.emit(this.__internalColumnState());
+							// the outputs write the model of the parent form, so they must not be emitted while the parent is being checked (NG0100)
+							const appliedInternalColumnState = change.currentValue;
+							this.setTimeout(() => {
+								// a newer state was pushed in the meantime, it will report and clear itself
+								if (this._internalColumnState() !== appliedInternalColumnState) return;
+								this.columnStateChange.emit(columnState);
+								this._internalColumnStateChange.emit('_empty');
+							}, 0);
 							this.autoSizeOnFirstData = false;
 							if (columnState) {
 								this.restoreColumnsState(this._restoreStates());
@@ -1663,6 +1687,10 @@ export class DataGrid extends NGGridDirective {
 			}
 			if (updateColumnDefs) {
 				this.updateColumnDefs();
+				// a structural column change (e.g. excluded toggled) changes the set of displayed columns;
+				// let the remaining columns re-fit the viewport, honoring the column auto-sizing setting
+				// (sizeHeaderAndColumnsToFit is a no-op when columnsAutoSizing is NONE)
+				this.sizeHeaderAndColumnsToFit(GRID_EVENT_TYPES.DISPLAYED_COLUMNS_CHANGED);
 			}
 			if (restoreColumnState) {
 				this.restoreColumnsState();
@@ -1698,7 +1726,7 @@ export class DataGrid extends NGGridDirective {
 					displayValue = NULL_VALUE; // need to use an object for null, else grouping won't work in ag grid
 				}
 			} else {
-				const dataGrid = params.context.componentParent;
+				const dataGrid: DataGrid = params.context.componentParent;
 				const column = dataGrid.getColumn(params.column.colId);
 				if (column && column.valuelist && displayValue.displayValue === undefined && !(typeof displayValue === 'string' || displayValue instanceof String) && column.format) {
 					displayValue = dataGrid.format(displayValue, column.format, false);
@@ -1727,7 +1755,7 @@ export class DataGrid extends NGGridDirective {
 		}
 		// skip format for pinned rows (footer) and valuelist linked dp, they are always text
 		if (!params.node.rowPinned) {
-			const dataGrid = params.context.componentParent;
+			const dataGrid: DataGrid = params.context.componentParent;
 			const column = dataGrid.getColumn(params.column.colId);
 
 			if (isTimeFormat(column?.format)) {
@@ -1958,6 +1986,15 @@ export class DataGrid extends NGGridDirective {
 	 * Update header height based on cells content height
 	 */
 	sizeHeader() {
+		// If the header is hidden through CSS (e.g. a 'no-header' styleClass setting display:none on
+		// .ag-header), ag grid still reserves headerHeight pixels in its layout and subtracts them from
+		// the body viewport. In autoHeight dom layout that lost space means the last row(s) are never
+		// rendered. Report a zero header height so ag grid's layout matches what is actually displayed.
+		if (this.isHeaderHiddenByCSS()) {
+			this.agGrid()!.api.setGridOption('headerHeight', 0);
+			return;
+		}
+
 		const headerCell = this.findChildrenNativeElements(this.agGridElementRef()!.nativeElement, 'ag-header-cell');
 		const paddingTop = headerCell.length ? parseInt(this.getCSSProperty(headerCell[0], 'padding-top'), 10) : 0;
 		const paddinBottom = headerCell.length ? parseInt(this.getCSSProperty(headerCell[0], 'padding-bottom'), 10) : 0;
@@ -1971,6 +2008,24 @@ export class DataGrid extends NGGridDirective {
 			}
 		}
 		this.agGrid()!.api.setGridOption('headerHeight', minHeight)
+	}
+
+	/** true when the grid header is not displayed because of CSS rules */
+	isHeaderHiddenByCSS(): boolean {
+		const header = this.findChildrenNativeElements(this.agGridElementRef()!.nativeElement, 'ag-header');
+		if (!header.length) {
+			return false;
+		}
+		// walk the header and its ancestors up to the grid element; display:none anywhere hides it
+		let el: HTMLElement | null = header[0];
+		const root = this.agGridElementRef()!.nativeElement;
+		while (el && el !== root) {
+			if (this.getCSSProperty(el, 'display') === 'none') {
+				return true;
+			}
+			el = el.parentElement;
+		}
+		return false;
 	}
 
 	findChildrenNativeElements(el: any, className: any) {
@@ -2050,7 +2105,7 @@ export class DataGrid extends NGGridDirective {
 		//					expandAll: Expand all groups. Only shown if grouping by at least one column.
 		//					contractAll: Contract all groups. Only shown if grouping by at least one column.
 		//					toolPanel: Show the tool panel.
-		const dataGrid = params.context.componentParent;
+		const dataGrid: DataGrid = params.context.componentParent;
 		let items: any;
 		if (dataGrid.agMainMenuItemsConfig && Object.keys(dataGrid.agMainMenuItemsConfig).length !== 0) {
 			items = [];
@@ -2237,7 +2292,7 @@ export class DataGrid extends NGGridDirective {
 					//colDef.floatingFilterComponentParams = { suppressFilterButton : true};
 				}
 			}
-			colDef.tooltipValueGetter = (args: any) => this.getTooltip(args);
+			colDef.tooltip = (args: any) => this.getTooltip(args);
 
 			if (column.dndSourceDataprovider) {
 				colDef.dndSource = (params: DndSourceCallbackParams) => this.onRowDrag(params);
@@ -2778,7 +2833,7 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	getCellClass(params: any) {
-		const dataGrid = params.context.componentParent;
+		const dataGrid: DataGrid = params.context.componentParent;
 		const column = dataGrid.getColumn(params.colDef.field);
 
 		let cellClass = ['ag-table-cell'];
@@ -2872,9 +2927,14 @@ export class DataGrid extends NGGridDirective {
 			} else if (col != null && showAs === 'sanitizedHtml') {
 				value = this.sanitizer.sanitize(SecurityContext.HTML, value && value.displayValue !== undefined ? value.displayValue : value);
 			} else if (value && value.contentType && value.contentType.indexOf('image/') === 0 && value.url) {
-				value = '<img class="ag-table-image-cell" src="' + value.url + '">';
+				value = getImageCellTag(value.url);
 			} else {
-				returnValueFormatted = true;
+				const mediaImageTag = getMediaImageCellTag(value, this.servoyService);
+				if (mediaImageTag !== null) {
+					value = mediaImageTag;
+				} else {
+					returnValueFormatted = true;
+				}
 			}
 
 			if (value instanceof Date) returnValueFormatted = true;
@@ -3243,7 +3303,7 @@ export class DataGrid extends NGGridDirective {
 	}
 
 	updateFoundsetRecord(params: any) {
-		const _this = params.context.componentParent;
+		const _this: DataGrid = params.context.componentParent;
 		const rowIndex = params.node.rowIndex;
 		const colId = params.column.colId;
 
@@ -3320,7 +3380,7 @@ export class DataGrid extends NGGridDirective {
 					_this.onColumnDataChangePromise.then((r: any) => {
 						if (r === false) {
 							// if old value was reset, clear invalid state
-							let currentValue = _this.agGrid()!.api.getValue(colId, params.node);
+							let currentValue = _this.agGrid()!.api.getCellValue({ colKey: colId, rowNode: params.node });
 							if (currentValue && currentValue.realValue !== undefined) {
 								currentValue = currentValue.realValue;
 							}
@@ -3332,7 +3392,7 @@ export class DataGrid extends NGGridDirective {
 								_this.invalidCellDataIndex.colKey = colId;
 							}
 							const editCells = _this.agGrid()!.api.getEditingCells();
-							if (_this.isRenderedAndSelectionReady && (!editCells.length || (editCells[0].rowIndex !== rowIndex || editCells[0].column.colId !== colId))) {
+							if (_this.isRenderedAndSelectionReady && (!editCells.length || (editCells[0].rowIndex !== rowIndex || editCells[0].colId !== colId))) {
 								_this.agGrid()!.api.stopEditing();
 								_this.agGrid()!.api.startEditingCell({
 									rowIndex,
@@ -3354,7 +3414,7 @@ export class DataGrid extends NGGridDirective {
 							if (_this.isRenderedAndSelectionReady && editCells.length === 0 && currentEditCells.length !== 0) {
 								_this.agGrid()!.api.startEditingCell({
 									rowIndex: currentEditCells[0].rowIndex,
-									colKey: currentEditCells[0].column.colId
+									colKey: currentEditCells[0].colId
 								});
 							}
 						}
@@ -3660,7 +3720,7 @@ export class DataGrid extends NGGridDirective {
 	 */
 	isColumnEditable(args: any) {
 
-		const _this = args.context.componentParent;
+		const _this: DataGrid = args.context.componentParent;
 		// skip pinned (footer) nodes
 		if (args.node.rowPinned) return false;
 
@@ -3828,10 +3888,17 @@ export class DataGrid extends NGGridDirective {
 
 				const missingColumnIdsFromState = this.getMissingColumnIdsFromState(savedColumns, columnStateJSON);
 				const missingColumnIdsFromModel = this.getMissingColumnIdsFromModel(savedColumns, columnStateJSON);
-				if (missingColumnIdsFromState.length !== 0 || missingColumnIdsFromModel.length !== 0) {
+				// a column present in the model but absent from the saved state (missingColumnIdsFromState) does not
+				// block the restore: it is a column that was excluded when the state was captured and is now included
+				// again (excluded columns are structural and never persisted, unlike visible=false columns), or a
+				// genuinely new column. Such a column simply keeps its design-time position. Only a state entry that
+				// references a column no longer in the model (missingColumnIdsFromModel) is a real mismatch and errors.
+				if (missingColumnIdsFromModel.length !== 0) {
 					this.innerColumnStateOnError('Cannot restore columns state, different columns in state and model.', missingColumnIdsFromState, missingColumnIdsFromModel);
 					return;
-
+				}
+				if (missingColumnIdsFromState.length !== 0) {
+					this.log.debug('restoreColumnsState: columns present in model but absent from saved state, applying restore and keeping their design-time position: ' + missingColumnIdsFromState.join(', '));
 				}
 			}
 
@@ -3855,6 +3922,11 @@ export class DataGrid extends NGGridDirective {
 						if (columnStateJSON.columnState[i].flex === null) {
 							delete columnStateJSON.columnState[i].flex;
 						}
+					}
+
+					// keep the saved sort priority; it does not necessarily match the columnState order
+					if (Array.isArray(columnStateJSON.sortModel)) {
+						columnStateJSON.sortModel.sort((s1: any, s2: any) => s1.index - s2.index);
 					}
 				}
 
@@ -3885,13 +3957,21 @@ export class DataGrid extends NGGridDirective {
 
 			for (let j = 0; j < this.columns().length; j++) {
 				const columns = this.columns();
-				if (columns[j].excluded) continue;
 				// TODO shall i simply check if column exists using gridOptions.columnApi.getColumn(fieldToCompare) instead ?
 
-				// check if fieldToCompare has a matching column id
-				if (columns[j].id && fieldToCompare === columns[j].id) {
+				// match against the full model (including excluded columns); a saved column that is
+				// now excluded is still present in the model, just hidden, so it must not be reported as missing
+				const matchesById = columns[j].id && fieldToCompare === columns[j].id;
+				const matchesByIdentifier = !matchesById && fieldToCompare === this.getColumnID(columns[j], j);
+				if ((matchesById || matchesByIdentifier) && columns[j].excluded) {
 					columnExist = true;
-				} else if (fieldToCompare === this.getColumnID(columns[j], j)) {
+					break;
+				}
+
+				// check if fieldToCompare has a matching column id
+				if (matchesById) {
+					columnExist = true;
+				} else if (matchesByIdentifier) {
 					// if no column id check if column has matching column identifier
 
 					// if a column id has been later set. Update the columnState
@@ -4260,7 +4340,7 @@ export class DataGrid extends NGGridDirective {
 
 	getRowClass(params: any) {
 
-		const _this = params.context.componentParent;
+		const _this: DataGrid = params.context.componentParent;
 		// skip if no foundset set or pinned (footer) nodes
 		if (!_this.foundset || params.node.rowPinned) return '';
 
@@ -4323,8 +4403,11 @@ export class DataGrid extends NGGridDirective {
 			styleClassProvider = styleClassProvider.split(' ');
 		}
 		// we have to manually sync the classes because aggrid caches them in rowcomponent -> cssmanager
-		if (_this.agGridElementRef && _this.agGridElementRef.nativeElement) {
-			_this.agGridElementRef.nativeElement.querySelectorAll('[row-index="' + params.rowIndex + '"]').forEach((rowElement: HTMLElement) => {
+		// TODO: this block is currently dead code: agGridElementRef is a viewChild signal (since SVY-20819), so reading .nativeElement on it is undefined.
+		// The old (inert) semantics are preserved on purpose; reviving the sync needs its own case.
+		const legacyElementRef = _this.agGridElementRef as unknown as { nativeElement?: HTMLElement };
+		if (legacyElementRef && legacyElementRef.nativeElement) {
+			legacyElementRef.nativeElement.querySelectorAll('[row-index="' + params.rowIndex + '"]').forEach((rowElement: Element) => {
 				Array.from(rowElement.classList).forEach(cssClass => {
 					if (cssClass.indexOf('ag-') !== 0 && (!styleClassProvider || styleClassProvider.indexOf(cssClass) === -1)) {
 						rowElement.classList.remove(cssClass);
@@ -4539,6 +4622,17 @@ export class DataGrid extends NGGridDirective {
 			return;
 		}
 		if ((this.agGridOptions.rowSelection as any)['mode'] === 'multiRow') {
+			const isPlainClick = selectionEvent && selectionEvent.type === 'click' && selectionEvent.event &&
+				!selectionEvent.event.ctrlKey && !selectionEvent.event.shiftKey;
+			if (isPlainClick) {
+				// a plain click replaces the whole selection, so older queued ctrl/shift clicks are superseded;
+				// replaying them later would re-add their rows/range to the selection of this plain click
+				this.multipleSelectionEvents = this.multipleSelectionEvents.filter(queued => {
+					// [JBA - PSA-3769] the queue keeps the user event together with its ag grid source
+					const queuedEvent = queued && queued.selectionEvent;
+					return !(queuedEvent && queuedEvent.type === 'click' && queuedEvent.event && (queuedEvent.event.ctrlKey || queuedEvent.event.shiftKey));
+				});
+			}
 			this.multipleSelectionEvents.push({ selectionEvent, source });
 			this.onMultipleSelectionChangedEx(e);
 		} else {
@@ -4744,11 +4838,16 @@ export class DataGrid extends NGGridDirective {
 						}
 					}
 
+					// setSelected fires more ag-grid selectionChanged events; they must not queue another copy of
+					// the latest (shared) user click, so hide it while the range is applied
+					const savedSelectionEvent = this.selectionEvent;
+					this.selectionEvent = null;
 					this.agGrid()!.api.forEachNode((node) => {
 						if (foundsetIndexes.indexOf(node.rowIndex) !== -1) {
 							if (!node.isSelected()) node.setSelected(true);
 						}
 					});
+					this.selectionEvent = savedSelectionEvent;
 				} else {	// ctrlKey pressed, include row in multiselect
 
 					const selectionIndex = foundsetIndexes.indexOf(selectionEvent.rowIndex);
@@ -5204,9 +5303,14 @@ export class DataGrid extends NGGridDirective {
 		const _internalExpandedStateUpdated = Object.assign({}, _internalExpandedState);
 		let node = _internalExpandedStateUpdated;
 
+		// a group value like '__proto__' would pollute Object.prototype, don't persist it
+		if (groupKeys.some(isUnsafeObjectKey)) return;
+
 		// Persist the state of an expanded row
 		for (const key of groupKeys) {
-			if (!node[key]) {
+			// inline check on the key itself (also what CodeQL recognizes as a guard)
+			if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+			if (!Object.prototype.hasOwnProperty.call(node, key) || !node[key]) {
 				node[key] = {}
 			}
 
@@ -5234,8 +5338,13 @@ export class DataGrid extends NGGridDirective {
 
 		// search for the group key node
 		let node = _internalExpandedState;
+		if (groupKeys.some(isUnsafeObjectKey)) {
+			return;
+		}
 		for (let i = 0; i < groupKeys.length - 1; i++) {
 			const key = groupKeys[i];
+			// inline check: a '__proto__' key would make node Object.prototype and the delete below would alter it
+			if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
 			node = node[key] as { [key: string]: unknown; }
 
 			if (!node) {
@@ -5244,7 +5353,9 @@ export class DataGrid extends NGGridDirective {
 		}
 
 		// remove the node
-		delete node[groupKeys[groupKeys.length - 1]];
+		const lastKey = groupKeys[groupKeys.length - 1];
+		if (lastKey === '__proto__' || lastKey === 'constructor' || lastKey === 'prototype') return;
+		delete node[lastKey];
 
 		this._internalExpandedStateChange.emit(_internalExpandedState);
 	}
@@ -5305,10 +5416,16 @@ export class DataGrid extends NGGridDirective {
 		}
 
 		if (changeEvent.multiSelectChanged) {
+			// a stale (already handled) user click must not be replayed for the deselect that ag-grid does when the selection mode changes
+			this.selectionEvent = null;
 			(this.agGridOptions.rowSelection as any)['mode'] = changeEvent.multiSelectChanged.newValue ? 'multiRow' : 'singleRow';
+			// changing the selection mode makes ag-grid clear its selection, so apply the foundset selection again
 			this.agGrid()!.api.setGridOption('rowSelection', this.agGridOptions.rowSelection);
 			if (this.groupCheckbox()) {
 				this.updateGridOptionsForGroupCheckbox(changeEvent.multiSelectChanged.newValue);
+			}
+			if (this.isRootFoundsetLoaded) {
+				this.selectedRowIndexesChanged();
 			}
 		}
 
@@ -5365,6 +5482,8 @@ export class DataGrid extends NGGridDirective {
 		if (changeEvent.foundsetDefinitionChanged || changeEvent.viewportRowsCompletelyChanged || changeEvent.fullValueChanged) {
 			this.log.debug(idRandom + ' - 2. Change foundset serverside');
 			this.log.debug('Foundset changed serverside ');
+			// queued user clicks refer to rows of the previous foundset content
+			this.multipleSelectionEvents.length = 0;
 
 			if (this.isTableGrouped()) {
 				// Foundset state is changed server side, shall refresh all groups to match new query criteria

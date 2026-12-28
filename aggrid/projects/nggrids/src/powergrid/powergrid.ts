@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, Inject, Renderer2, SecurityContext,
 import { AgGridModule } from 'ag-grid-angular';
 import { FormattingService, ICustomArray, ServoyPublicService, PopupStateService, ServoyPublicModule } from '@servoy/public';
 import { LoggerFactory } from '@servoy/public';
-import { ColumnsAutoSizingOn, DragTransferData, GRID_EVENT_TYPES, IconConfig, JSDNDEvent, MainMenuItemsConfig, NGGridDirective, ToolPanelConfig } from '../nggrid';
+import { ColumnsAutoSizingOn, dataproviderToLowerCase, DragTransferData, getImageCellTag, getMediaImageCellTag, GRID_EVENT_TYPES, isUnsafeObjectKey, IconConfig, JSDNDEvent, MainMenuItemsConfig, NGGridDirective, ToolPanelConfig } from '../nggrid';
 import { DatePicker } from '../editors/datepicker';
 import { FormEditor } from '../editors/formeditor';
 import { TextEditor } from '../editors/texteditor';
@@ -13,7 +13,7 @@ import { DomSanitizer } from '@angular/platform-browser';
 
 import { CustomTooltip } from '../datagrid/commons/tooltip';
 // @ts-ignore
-import { isEqualWith } from 'lodash-es';
+import { get, isEqualWith } from 'lodash-es';
 import { SelectEditor } from '../editors/selecteditor';
 import { TypeaheadEditor } from '../editors/typeaheadeditor';
 import { ValuelistFilter } from '../filters/valuelistfilter';
@@ -37,7 +37,7 @@ const COLUMN_PROPERTIES_DEFAULTS: Record<string, {colDefProperty: string, defaul
     headerTitle: { colDefProperty: 'headerName', default: null },
     headerTooltip: { colDefProperty: 'headerTooltip', default: null },
     headerStyleClass: { colDefProperty: 'headerClass', default: null },
-    tooltip: { colDefProperty: 'tooltipField', default: null },
+    tooltip: { colDefProperty: 'tooltip', default: null },
     styleClass: { colDefProperty: 'cellClass', default: null },
     enableRowGroup: { colDefProperty: 'enableRowGroup', default: true },
     rowGroupIndex: { colDefProperty: 'rowGroupIndex', default: -1 },
@@ -292,13 +292,22 @@ export class PowerGrid extends NGGridDirective {
             }
         }
 
+        // If any column declares `headerIconStyleClass`, force-disable column
+        // virtualisation. The icon class is applied by patching the header
+        // cell DOM directly (see `setupHeaderIconStyleClass`); if the column
+        // is virtualised out of the horizontal viewport the header cell is
+        // removed/recreated without the injected class. Disabling virtualisation
+        // only when the feature is configured keeps the perf impact scoped to
+        // grids that actually need it.
+        const hasHeaderIconStyleClassColumn = this.hasHeaderIconStyleClassColumn();
+
         // setup grid options
         this.agGridOptions = {
             context: {
                 componentParent: this
             },
-            debug: false,
             rowGroupPanelShow: 'always', // TODO expose property
+            suppressColumnVirtualisation: hasHeaderIconStyleClassColumn,
 
             defaultColDef: {
                 //                width: 0,
@@ -372,7 +381,10 @@ export class PowerGrid extends NGGridDirective {
                 this.agGrid()!.api.addEventListener('cellDoubleClicked', (params: any) => this.onCellDoubleClicked(params));
                 this.agGrid()!.api.addEventListener('cellContextMenu', (params: any) => this.onCellContextMenu(params));
                 this.agGrid()!.api.addEventListener('cellFocused', (params: any) => this.onCellFocusedHandler(params));
-                this.agGrid()!.api.addEventListener('displayedColumnsChanged', () => this.svySizeColumnsToFit(GRID_EVENT_TYPES.DISPLAYED_COLUMNS_CHANGED));
+                this.agGrid()!.api.addEventListener('displayedColumnsChanged', () => {
+                    this.svySizeColumnsToFit(GRID_EVENT_TYPES.DISPLAYED_COLUMNS_CHANGED);
+                    this.setupHeaderIconStyleClass();
+                });
 
                 // listen to group changes
                 this.agGrid()!.api.addEventListener('columnRowGroupChanged', (ev: any) => this.onColumnRowGroupChanged(ev));
@@ -721,6 +733,21 @@ export class PowerGrid extends NGGridDirective {
         }
     }
 
+    /**
+     * Returns true if any configured column has `headerIconStyleClass` set.
+     * Used to decide whether to disable column virtualisation so the header
+     * cell (and the class injected onto its label element) is always
+     * materialised in the DOM, regardless of horizontal scroll position.
+     */
+    private hasHeaderIconStyleClassColumn(): boolean {
+        const columns = this.columns();
+        if (!columns) return false;
+        for (let i = 0; i < columns.length; i++) {
+            if (columns[i].headerIconStyleClass) return true;
+        }
+        return false;
+    }
+
     private getColumnsAutoSizingOn(): unknown {
         const columnsAutoSizingOn = this.columnsAutoSizingOn();
         if(columnsAutoSizingOn) {
@@ -897,7 +924,7 @@ export class PowerGrid extends NGGridDirective {
                                                 const column = this.columns()[i];
                                                 let colId = column.id;
                                                 if (!colId) {
-                                                    colId = (column.dataprovider?.toLowerCase?.() || '');
+                                                    colId = dataproviderToLowerCase(column);
                                                 }
                                                 if (!colId) {
                                                     this.log.warn('cannot update "' + property + '" property on column at position index ' + i);
@@ -935,10 +962,16 @@ export class PowerGrid extends NGGridDirective {
                         if (this.isGridReady && (change.currentValue !== '_empty')) {
                             this._columnState.set(change.currentValue);
                             const columnState = this._columnState();
-                            this.columnStateChange.emit(columnState);
                             // need to clear it, so the watch can be used, if columnState changes, and we want to apply the same _internalColumnState again
                             this.__internalColumnState.set('_empty');
-                            this._internalColumnStateChange.emit(this.__internalColumnState());
+                            // the outputs write the model of the parent form, so they must not be emitted while the parent is being checked (NG0100)
+                            const appliedInternalColumnState = change.currentValue;
+                            this.setTimeout(() => {
+                                // a newer state was pushed in the meantime, it will report and clear itself
+                                if (this._internalColumnState() !== appliedInternalColumnState) return;
+                                this.columnStateChange.emit(columnState);
+                                this._internalColumnStateChange.emit('_empty');
+                            }, 0);
                             if (columnState) {
                                 this.restoreColumnsState();
                             } else {
@@ -1013,8 +1046,8 @@ export class PowerGrid extends NGGridDirective {
                 colDef = {
                     headerName: column['headerTitle'] ? column['headerTitle'] : '',
                     headerTooltip: column['headerTooltip'] ? column['headerTooltip'] : null,
-                    field: (column.dataprovider?.toLowerCase?.() || ''),
-                    tooltipField: column['tooltip'] ? column['tooltip'] : null
+                    field: dataproviderToLowerCase(column),
+                    tooltip: column['tooltip'] ? (params: any) => get(params.data, column['tooltip']) : undefined
                 };
 
                 // set id if defined
@@ -1347,7 +1380,7 @@ export class PowerGrid extends NGGridDirective {
         //					expandAll: Expand all groups. Only shown if grouping by at least one column.
         //					contractAll: Contract all groups. Only shown if grouping by at least one column.
         //					toolPanel: Show the tool panel.
-        const powerGrid = params.context.componentParent;
+        const powerGrid: PowerGrid = params.context.componentParent;
         let items: any;
         if (powerGrid.agMainMenuItemsConfig && Object.keys(powerGrid.agMainMenuItemsConfig).length !== 0) {
             items = [];
@@ -1405,6 +1438,11 @@ export class PowerGrid extends NGGridDirective {
                         if(columnStateJSON.columnState[i].flex === null) {
                             delete columnStateJSON.columnState[i].flex;
                         }
+                    }
+
+                    // keep the saved sort priority; it does not necessarily match the columnState order
+                    if (Array.isArray(columnStateJSON.sortModel)) {
+                        columnStateJSON.sortModel.sort((s1: any, s2: any) => s1.index - s2.index);
                     }
                 }
 
@@ -1879,7 +1917,7 @@ export class PowerGrid extends NGGridDirective {
         const columns = this.columns();
         if (columns) {
             for (const column of columns) {
-                if (column['id'] === colId || (column.dataprovider?.toLowerCase?.() || '') === colId) {
+                if (column['id'] === colId || dataproviderToLowerCase(column) === colId) {
                     return column;
                 }
             }
@@ -1892,7 +1930,7 @@ export class PowerGrid extends NGGridDirective {
         if (columns) {
             let i = 0;
             for (const column of columns) {
-                if (column['id'] === colId || (column.dataprovider?.toLowerCase?.() || '') === colId) {
+                if (column['id'] === colId || dataproviderToLowerCase(column) === colId) {
                     return i;
                 }
                 i++;
@@ -1933,9 +1971,14 @@ export class PowerGrid extends NGGridDirective {
 
         let node = _internalExpandedState;
 
+        // a group value like '__proto__' would pollute Object.prototype, don't persist it
+        if (groupKeys.some(isUnsafeObjectKey)) return;
+
         // Persist the state of an expanded row
         for (const key of groupKeys) {
-            if (!node[key]) {
+            // inline check on the key itself (also what CodeQL recognizes as a guard)
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+            if (!Object.prototype.hasOwnProperty.call(node, key) || !node[key]) {
                 node[key] = new Object();
             }
 
@@ -1959,9 +2002,14 @@ export class PowerGrid extends NGGridDirective {
         }
 
         // search for the sub-group node if groupKeys with multiple levels
+        if (groupKeys.some(isUnsafeObjectKey)) {
+            return;
+        }
         let node = _internalExpandedState;
         for (let i = 0; i < groupKeys.length - 1; i++) {
-            let key = groupKeys[i];
+            const key = groupKeys[i];
+            // inline check: a '__proto__' key would make node Object.prototype and the delete below would alter it
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
             node = node[key];
 
             if (!node) {
@@ -1970,7 +2018,9 @@ export class PowerGrid extends NGGridDirective {
         }
 
         // remove the node
-        delete node[groupKeys[groupKeys.length - 1]];
+        const lastKey = groupKeys[groupKeys.length - 1];
+        if (lastKey === '__proto__' || lastKey === 'constructor' || lastKey === 'prototype') return;
+        delete node[lastKey];
 
         this._internalExpandedStateChange.emit(_internalExpandedState);
     }
@@ -1999,7 +2049,7 @@ export class PowerGrid extends NGGridDirective {
         const column = this.columns()[index];
         let colId = column.id;
         if (!colId) {
-            colId = (column.dataprovider?.toLowerCase?.() || '');
+            colId = dataproviderToLowerCase(column);
         }
 
         if (!colId) {
@@ -2042,12 +2092,12 @@ export class PowerGrid extends NGGridDirective {
         const columns = this.columns();
         for (let i = 0; columns && i < columns.length; i++) {
             const column = columns[i];
-            if ((column.dataprovider?.toLowerCase?.() || '')) {
+            if (dataproviderToLowerCase(column)) {
             	if (column.footerText) {
-                	resultData[(column.dataprovider?.toLowerCase?.() || '')] = column.footerText;
+                	resultData[dataproviderToLowerCase(column)] = column.footerText;
                 	hasFooterData = true;
             	} else {
-					resultData[(column.dataprovider?.toLowerCase?.() || '')] = null;
+					resultData[dataproviderToLowerCase(column)] = null;
 				}
 			}
         }
@@ -2064,12 +2114,12 @@ export class PowerGrid extends NGGridDirective {
         const columns = this.columns();
         for (let i = 0; columns && i < columns.length; i++) {
             const column = columns[i];
-            if ((column.dataprovider?.toLowerCase?.() || '')) {
+            if (dataproviderToLowerCase(column)) {
             	if (column.headerText) {
-                	resultData[(column.dataprovider?.toLowerCase?.() || '')] = column.headerText;
+                	resultData[dataproviderToLowerCase(column)] = column.headerText;
                 	hasHeaderData = true;
             	} else {
-					resultData[(column.dataprovider?.toLowerCase?.() || '')] = null;
+					resultData[dataproviderToLowerCase(column)] = null;
 				}
 			}
         }
@@ -2083,6 +2133,15 @@ export class PowerGrid extends NGGridDirective {
      * Update header height based on cells content height
      */
     sizeHeader() {
+        // If the header is hidden through CSS (e.g. a 'no-header' styleClass setting display:none on
+        // .ag-header), ag grid still reserves headerHeight pixels in its layout and subtracts them from
+        // the body viewport. In autoHeight dom layout that lost space means the last row(s) are never
+        // rendered. Report a zero header height so ag grid's layout matches what is actually displayed.
+        if (this.isHeaderHiddenByCSS()) {
+            this.agGrid()!.api.setGridOption('headerHeight', 0);
+            return;
+        }
+
         const headerCell = this.findChildrenNativeElements(this.agGridElementRef()!.nativeElement, 'ag-header-cell');
         const paddingTop = headerCell.length ? parseInt(this.getCSSProperty(headerCell[0], 'padding-top'), 10) : 0;
         const paddinBottom = headerCell.length ? parseInt(this.getCSSProperty(headerCell[0], 'padding-bottom'), 10) : 0;
@@ -2096,6 +2155,24 @@ export class PowerGrid extends NGGridDirective {
             }
         }
         this.agGrid()!.api.setGridOption('headerHeight', minHeight);
+    }
+
+    /** true when the grid header is not displayed because of CSS rules */
+    isHeaderHiddenByCSS(): boolean {
+        const header = this.findChildrenNativeElements(this.agGridElementRef()!.nativeElement, 'ag-header');
+        if (!header.length) {
+            return false;
+        }
+        // walk the header and its ancestors up to the grid element; display:none anywhere hides it
+        let el: HTMLElement | null = header[0];
+        const root = this.agGridElementRef()!.nativeElement;
+        while (el && el !== root) {
+            if (this.getCSSProperty(el, 'display') === 'none') {
+                return true;
+            }
+            el = el.parentElement;
+        }
+        return false;
     }
 
     findChildrenNativeElements(el: any, className: any) {
@@ -2173,9 +2250,14 @@ export class PowerGrid extends NGGridDirective {
             } else if (column != null && column.showAs === 'sanitizedHtml') {
                 value = this.sanitizer.sanitize(SecurityContext.HTML, value && value.displayValue !== undefined ? value.displayValue : value);
             } else if (value && value.contentType && value.contentType.indexOf('image/') === 0 && value.url) {
-                value = '<img class="ag-table-image-cell" src="' + value.url + '">';
+                value = getImageCellTag(value.url);
             } else {
-                returnValueFormatted = true;
+                const mediaImageTag = getMediaImageCellTag(value, this.servoyService);
+                if (mediaImageTag !== null) {
+                    value = mediaImageTag;
+                } else {
+                    returnValueFormatted = true;
+                }
             }
 
             return returnValueFormatted ? this.doc.createTextNode(valueFormatted) : value;
@@ -2349,7 +2431,7 @@ export class PowerGrid extends NGGridDirective {
             this.log.warn('editCellAt API, invalid columnindex:' + columnindex);
         } else {
             const column = this.columns()[columnindex];
-            const colId = column['id'] ? column['id'] : (column.dataprovider?.toLowerCase?.() || '');
+            const colId = column['id'] ? column['id'] : dataproviderToLowerCase(column);
             this.setTimeout(() => {
                 this.agGrid()!.api.startEditingCell({
                     rowIndex: rowindex,
